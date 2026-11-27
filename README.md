@@ -16,6 +16,11 @@ A React Native mobile application for connecting to and controlling a BLE-enable
 - **Radar screen** - animated BLE search visualization with pulse rings while scanning
 - **Sound & music player** - track list with volume control, frequency slider, and playback UI
 - **Saved training routine** - save speed, interval, motor mode, and light mode locally on the phone
+- **Light controls** - on the landing screen, open Device Settings to turn
+  the connected ball's light on/off or set its brightness. The slider is a
+  requested value, not a readback of the ball's current setting. Brightness
+  is sent when released and does not turn the light on; the ball also turns
+  it off on BLE disconnect.
 - **Light & dark theme** - full theme system with a deep teal dark mode and a mint light mode, applies across the app
 - **5 languages** - English, Dutch, French, German, Bulgarian (switch in Settings)
 - **Settings** - theme toggle, language picker, links to Privacy Policy, Terms of Service, and Firmware History
@@ -115,6 +120,45 @@ npm run web
 ```
 
 > **Note:** Expo Go does **not** support `react-native-ble-plx`. Use a [development build](https://docs.expo.dev/develop/development-builds/introduction/) or `expo run:android` for Bluetooth features.
+
+---
+
+## Server Games
+
+Open **Spellen** from the connection screen or the controller's game icon.
+Games are loaded from `GET /games` on the Visioball Go server, not from a
+local hardcoded list. The server currently contains these two presets:
+
+- **Rood - Music Box**: RGB `(255, 0, 0)`, `MODE:0`.
+- **Groen - WAV**: RGB `(0, 255, 0)`, `MODE:5`.
+
+Both start with volume 20 and LED intensity 64. Z-axis rotation subsequently
+adjusts LED intensity. The mode indices assume the firmware has the five
+SoundFonts configured in `PlayerContext`; WAV also requires `/track.wav` on
+the ball. BLE delivery is verified by the transport, not by an audio playback
+acknowledgment from the firmware.
+
+The server address can be changed on the games screen. Web defaults to the
+browser's hostname on port 8082; native defaults to localhost. Set
+`EXPO_PUBLIC_GAME_API_URL` before building to provide a different default.
+On a phone, use the PC's LAN/hotspot IP, never localhost.
+
+For a standalone browser build, run from this app directory:
+
+```bash
+npx expo export --platform web --output-dir dist
+npx --yes serve dist --listen tcp://0.0.0.0:8083 --no-clipboard
+```
+
+Open `http://localhost:8083/play-games`, or replace localhost with the PC's IP
+on your phone. No Expo Go or Expo development server is needed at runtime.
+Safari on iPhone can select/view games but cannot connect to the ball via BLE.
+Specialized iOS Bluetooth browsers are accepted when they expose a callable
+`navigator.bluetooth.requestDevice`; detection checks the API, not the user agent.
+Web Bluetooth requires a supported browser and a secure context such as
+localhost or HTTPS. A specialized browser may expose its own native Bluetooth
+bridge on HTTP; its permissions and connection policies still apply.
+Native Bluetooth requires a development build.
 
 ---
 

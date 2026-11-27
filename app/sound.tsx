@@ -2,32 +2,26 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
-  Animated,
-  BackHandler,
-  FlatList,
-  Pressable,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
+    Animated,
+    BackHandler,
+    FlatList,
+    Pressable,
+    StatusBar,
+    StyleSheet,
+    Text,
+    View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { FrequencySlider } from '@/src/components/FrequencySlider';
 import { useI18n } from '@/src/context/I18nContext';
-import { TRACKS, Track, usePlayerState } from '@/src/context/PlayerContext';
+import { AUDIO_MODES, AudioMode, usePlayerState } from '@/src/context/PlayerContext';
 import { ThemeColors, useTheme } from '@/src/context/ThemeContext';
 import { useBluetoothSession } from '@/src/hooks/useBluetoothSession';
 
 const VOLUME_STEPS = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 
-function formatTime(s: number): string {
-  const m = Math.floor(s / 60);
-  const sec = s % 60;
-  return `${m}:${sec.toString().padStart(2, '0')}`;
-}
-
-function EqBars({ playing }: { playing: boolean }) {
+function EqBars({ playing, theme }: { playing: boolean; theme: ThemeColors }) {
   const b1 = useRef(new Animated.Value(0.5)).current;
   const b2 = useRef(new Animated.Value(0.8)).current;
   const b3 = useRef(new Animated.Value(0.3)).current;
@@ -105,12 +99,6 @@ function makeStyles(theme: ThemeColors) {
     },
     statusDot: { width: 6, height: 6, borderRadius: 3 },
     statusText: { fontSize: 11, fontWeight: '700' },
-    progressWrap: { marginBottom: 14 },
-    progressTrack: { width: '100%', height: 4, backgroundColor: theme.bgDeep, borderRadius: 2, marginBottom: 6, overflow: 'visible' },
-    progressFill: { height: '100%', backgroundColor: theme.accent, borderRadius: 2 },
-    progressKnob: { position: 'absolute', top: -4, width: 12, height: 12, borderRadius: 6, backgroundColor: theme.accent, marginLeft: -6 },
-    timeRow: { flexDirection: 'row', justifyContent: 'space-between' },
-    timeText: { color: theme.textSubtle, fontSize: 10, fontWeight: '600' },
     controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 28, marginBottom: 4 },
     ctrlBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     playBtn: {
@@ -144,7 +132,6 @@ function makeStyles(theme: ThemeColors) {
     trackNameActive: { color: theme.text },
     trackGenre: { color: theme.textSubtle, fontSize: 11, fontWeight: '600' },
     trackRight: { alignItems: 'flex-end', gap: 3 },
-    trackDuration: { color: theme.textSubtle, fontSize: 12, fontWeight: '600' },
     liveChip: {
       backgroundColor: 'rgba(34,197,94,0.12)', borderRadius: 5,
       paddingHorizontal: 5, paddingVertical: 2,
@@ -162,18 +149,13 @@ export default function SoundPage() {
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const { isConnected, canSendCommands, sendCommandToBall } = useBluetoothSession();
 
-  const { isPlaying, trackIndex, volume, setIsPlaying, setTrackIndex, setVolume } = usePlayerState();
-  const currentTrack: Track = TRACKS[trackIndex] ?? TRACKS[0];
+  const { isPlaying, modeIndex, volume, setIsPlaying, setModeIndex, setVolume } = usePlayerState();
+  const currentMode: AudioMode = AUDIO_MODES[modeIndex] ?? AUDIO_MODES[0];
 
   const playScale = useRef(new Animated.Value(1)).current;
   const skipBackScale = useRef(new Animated.Value(1)).current;
   const skipFwdScale = useRef(new Animated.Value(1)).current;
 
-  const elapsed = 0;
-  const totalSeconds = parseInt(currentTrack.duration.split(':')[1] ?? '0', 10) +
-    parseInt(currentTrack.duration.split(':')[0] ?? '0', 10) * 60;
-  const progress = isConnected && isPlaying && totalSeconds > 0 ? Math.min(elapsed / totalSeconds, 1) : 0;
-  const progressPct = `${Math.round(progress * 100)}%` as `${number}%`;
   const displayIsPlaying = isConnected && isPlaying;
 
   const pressIn = useCallback((scale: Animated.Value) =>
@@ -187,11 +169,11 @@ export default function SoundPage() {
     return true;
   }, [canSendCommands, isConnected, sendCommandToBall]);
 
-  const selectTrackAndPlay = useCallback((nextTrackIndex: number) => {
-    const nextTrack = TRACKS[nextTrackIndex] ?? TRACKS[0];
+  const selectAudioMode = useCallback((nextModeIndex: number) => {
+    const nextMode = AUDIO_MODES[nextModeIndex] ?? AUDIO_MODES[0];
     const canPlayOnBall = isConnected && canSendCommands;
 
-    setTrackIndex(nextTrackIndex);
+    setModeIndex(nextModeIndex);
     setIsPlaying(canPlayOnBall);
 
     if (!canPlayOnBall) {
@@ -199,10 +181,10 @@ export default function SoundPage() {
     }
 
     void (async () => {
-      await sendCommandToBall(nextTrack.command);
+      await sendCommandToBall(nextMode.command);
       await sendCommandToBall('PLAY');
     })().catch(() => {});
-  }, [canSendCommands, isConnected, sendCommandToBall, setIsPlaying, setTrackIndex]);
+  }, [canSendCommands, isConnected, sendCommandToBall, setIsPlaying, setModeIndex]);
 
   const togglePlay = () => {
     if (!isConnected || !canSendCommands) {
@@ -222,11 +204,11 @@ export default function SoundPage() {
   };
 
   const skipNext = () => {
-    selectTrackAndPlay((trackIndex + 1) % TRACKS.length);
+    selectAudioMode((modeIndex + 1) % AUDIO_MODES.length);
   };
 
   const skipPrev = () => {
-    selectTrackAndPlay((trackIndex - 1 + TRACKS.length) % TRACKS.length);
+    selectAudioMode((modeIndex - 1 + AUDIO_MODES.length) % AUDIO_MODES.length);
   };
 
   const handleBack = useCallback(() => {
@@ -276,19 +258,8 @@ export default function SoundPage() {
               <View style={styles.artGlow} />
             </View>
             <View style={styles.trackTexts}>
-              <Text style={styles.trackTitle} numberOfLines={1}>{currentTrack.title}</Text>
-              <Text style={styles.trackMeta}>{currentTrack.genre} · {currentTrack.duration}</Text>
-            </View>
-          </View>
-
-          <View style={styles.progressWrap}>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: progressPct }]} />
-              <View style={[styles.progressKnob, { left: progressPct }]} />
-            </View>
-            <View style={styles.timeRow}>
-              <Text style={styles.timeText}>{formatTime(elapsed)}</Text>
-              <Text style={styles.timeText}>{formatTime(totalSeconds)}</Text>
+              <Text style={styles.trackTitle} numberOfLines={1}>{currentMode.title}</Text>
+              <Text style={styles.trackMeta}>{currentMode.category}</Text>
             </View>
           </View>
 
@@ -362,16 +333,16 @@ export default function SoundPage() {
 
         <Text style={styles.listLabel}>{t('allTracks')}</Text>
         <FlatList
-          data={TRACKS}
+          data={AUDIO_MODES}
           keyExtractor={item => item.id}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.listContent}
           renderItem={({ item, index }) => {
-            const active = index === trackIndex;
+            const active = index === modeIndex;
             return (
               <Pressable
                 onPress={() => {
-                  selectTrackAndPlay(index);
+                  selectAudioMode(index);
                 }}
                 style={({ pressed }) => [
                   styles.trackRow,
@@ -381,7 +352,7 @@ export default function SoundPage() {
               >
                 <View style={[styles.trackNum, active && styles.trackNumActive]}>
                   {active
-                    ? <EqBars playing={displayIsPlaying} />
+                    ? <EqBars playing={displayIsPlaying} theme={theme} />
                     : <Text style={styles.trackNumText}>{index + 1}</Text>
                   }
                 </View>
@@ -389,12 +360,9 @@ export default function SoundPage() {
                   <Text style={[styles.trackName, active && styles.trackNameActive]} numberOfLines={1}>
                     {item.title}
                   </Text>
-                  <Text style={styles.trackGenre}>{item.genre}</Text>
+                  <Text style={styles.trackGenre}>{item.category}</Text>
                 </View>
                 <View style={styles.trackRight}>
-                  <Text style={styles.trackDuration}>
-                    {active && displayIsPlaying ? formatTime(elapsed) : item.duration}
-                  </Text>
                   <View style={styles.liveChip}><Text style={styles.liveChipText}>BALL</Text></View>
                 </View>
               </Pressable>

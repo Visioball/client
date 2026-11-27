@@ -5,19 +5,19 @@ import type { Href } from 'expo-router';
 import { useRouter } from 'expo-router';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Animated,
-  Dimensions,
-  Easing,
-  InteractionManager,
-  PanResponder,
-  Platform,
-  Pressable,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
+    ActivityIndicator,
+    Alert,
+    Animated,
+    Dimensions,
+    Easing,
+    InteractionManager,
+    PanResponder,
+    Platform,
+    Pressable,
+    StatusBar,
+    StyleSheet,
+    Text,
+    View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -26,7 +26,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { FrequencySlider } from '@/src/components/FrequencySlider';
 import { BackgroundDust, TexturedVisioball } from '@/src/components/VisioballModel';
 import { useI18n } from '@/src/context/I18nContext';
-import { TRACKS, usePlayerState } from '@/src/context/PlayerContext';
+import { AUDIO_MODES, usePlayerState } from '@/src/context/PlayerContext';
 import { ThemeColors, useTheme } from '@/src/context/ThemeContext';
 import { useBluetoothSession } from '@/src/hooks/useBluetoothSession';
 import { configureThreeNativeRenderer } from '@/src/utils/configureThreeNativeRenderer';
@@ -42,7 +42,7 @@ const SHEET_HEIGHT = Math.min(
 
 function clamp(v: number, lo: number, hi: number) { return Math.min(Math.max(v, lo), hi); }
 
-function batteryColor(level: number) {
+function batteryColor(level: number, theme: ThemeColors) {
   if (level >= 60) return '#22C55E';
   if (level >= 30) return '#F59E0B';
   return theme.accentStrong;
@@ -177,7 +177,7 @@ export default function ControlScreen() {
   const { t } = useI18n();
   const styles = useMemo(() => makeStyles(theme, isDark), [theme, isDark]);
   const { batteryIsCharging, batteryLevel, canSendCommands, connectedDevice, disconnectFromBall, isConnected, sendCommandToBall } = useBluetoothSession();
-  const { isPlaying, trackIndex, volume, setIsPlaying, setTrackIndex, setVolume } = usePlayerState();
+  const { isPlaying, modeIndex, volume, setIsPlaying, setModeIndex, setVolume } = usePlayerState();
 
   const [disconnectSending, setDisconnectSending] = useState(false);
   const [sleepSending, setSleepSending] = useState(false);
@@ -194,7 +194,7 @@ export default function ControlScreen() {
   const deviceReady = isConnected && Boolean(connectedDevice);
   const displayBatteryLevel = deviceReady ? batteryLevel ?? 0 : 0;
   const displayBatteryCharging = deviceReady && batteryIsCharging === true;
-  const displayBatteryColor = batteryColor(displayBatteryLevel);
+  const displayBatteryColor = batteryColor(displayBatteryLevel, theme);
   const displayIsPlaying = deviceReady && isPlaying;
 
   useEffect(() => {
@@ -262,22 +262,22 @@ export default function ControlScreen() {
     void sendCommandToBall(command).catch(() => {});
   }, [canSendCommands, isConnected, sendCommandToBall]);
 
-  const selectTrackAndPlay = useCallback((nextTrackIndex: number) => {
-    const nextTrack = TRACKS[nextTrackIndex] ?? TRACKS[0];
+  const selectAudioMode = useCallback((nextModeIndex: number) => {
+    const nextMode = AUDIO_MODES[nextModeIndex] ?? AUDIO_MODES[0];
 
     if (!deviceReady || !canSendCommands) {
       router.replace('/scan' as Href);
       return;
     }
 
-    setTrackIndex(nextTrackIndex);
+    setModeIndex(nextModeIndex);
     setIsPlaying(true);
 
     void (async () => {
-      await sendCommandToBall(nextTrack.command);
+      await sendCommandToBall(nextMode.command);
       await sendCommandToBall('PLAY');
     })().catch(() => {});
-  }, [canSendCommands, deviceReady, router, sendCommandToBall, setIsPlaying, setTrackIndex]);
+  }, [canSendCommands, deviceReady, router, sendCommandToBall, setIsPlaying, setModeIndex]);
 
   const ballRotRef = useRef({ x: 0, y: 0 });
   const panStartRef = useRef({ x: 0, y: 0 });
@@ -413,7 +413,7 @@ export default function ControlScreen() {
       return;
     }
 
-    selectTrackAndPlay((trackIndex - 1 + TRACKS.length) % TRACKS.length);
+    selectAudioMode((modeIndex - 1 + AUDIO_MODES.length) % AUDIO_MODES.length);
   };
 
   const handleSkipForward = () => {
@@ -422,7 +422,7 @@ export default function ControlScreen() {
       return;
     }
 
-    selectTrackAndPlay((trackIndex + 1) % TRACKS.length);
+    selectAudioMode((modeIndex + 1) % AUDIO_MODES.length);
   };
 
   const handleVolumeComplete = (nextVolume: number) => {
@@ -525,6 +525,9 @@ export default function ControlScreen() {
       >
 
         <View style={styles.statusRow}>
+          <Pressable accessibilityLabel="Spellen" onPress={() => router.push('/play-games' as Href)} style={styles.ctrlSkipBtn}>
+            <Ionicons name="game-controller-outline" size={24} color={theme.accent} />
+          </Pressable>
           <View style={[styles.statusChip, !deviceReady && styles.statusChipOff]}>
             <View style={[styles.statusDot, !deviceReady && styles.statusDotOff]} />
             <Text style={[styles.statusText, !deviceReady && styles.statusTextOff]}>

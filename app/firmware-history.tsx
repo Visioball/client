@@ -2,12 +2,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import {
-  Pressable,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
+    Pressable,
+    ScrollView,
+    StatusBar,
+    StyleSheet,
+    Text,
+    View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -40,8 +40,8 @@ const updates: FirmwareUpdate[] = [
     changes: [
       'Theme (dark or light) and language preference are now saved to device storage and restored on every launch - no more resetting to defaults.',
       'The app remembers the last connected ball. On the next launch it attempts a silent background reconnect during the splash screen and skips the scan screen if successful.',
-      'Sound controls now send song commands to the ball instead of playing audio on the phone.',
-      'All five song selections are mapped to the ESP32 Mozzi firmware tracks.',
+      'Sound controls select the firmware SoundFont, WAV DSP, and Mozzi audio modes.',
+      'SoundFont options use the names of the SF2 files installed on the Visioball.',
     ],
   },
   {

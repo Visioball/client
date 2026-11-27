@@ -1,11 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PermissionsAndroid, Platform } from 'react-native';
 import type {
-  BleManager as BleManagerType,
-  Characteristic,
-  Device,
-  Service,
-  Subscription,
+    BleManager as BleManagerType,
+    Characteristic,
+    Device,
+    Service,
+    Subscription,
 } from 'react-native-ble-plx';
 
 import { BallDevice } from '../types/bluetooth';
@@ -15,7 +15,9 @@ const SCAN_DURATION_MS = 8000;
 const DISCONNECT_TIMEOUT_MS = 5000;
 const ADVERTISING_RECOVERY_MS = 1500;
 const BATTERY_POLL_INTERVAL_MS = 1500;
-export const TARGET_BLE_DEVICE_NAME = 'VisioBal';
+const CONFIGURATION_CHUNK_BYTES = 20;
+const CONFIGURATION_TIMEOUT_MS = 5100;
+export const TARGET_BLE_DEVICE_NAME = 'Visioball';
 export const COMMAND_SERVICE_UUID        = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
 export const COMMAND_CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 export const BATTERY_CHARACTERISTIC_UUID = 'a1b2c3d4-1111-2222-3333-abcdefabcdef';
@@ -25,6 +27,7 @@ const ALLOWED_COMMANDS = new Set([
   'SONG1', 'SONG2', 'SONG3', 'SONG4', 'SONG5',
 ]);
 const ALLOWED_PATTERNS = [
+  /^MODE:[0-6]$/,
   /^VOL:(100|[0-9]{1,2})$/,
   /^FREQ:\d+(\.\d+)?$/,
 ];
@@ -32,7 +35,7 @@ const ALLOWED_PATTERNS = [
 function validateCommand(command: string): void {
   if (ALLOWED_COMMANDS.has(command)) return;
   if (ALLOWED_PATTERNS.some(p => p.test(command))) return;
-  throw new Error(`Command "${command}" is not permitted. Allowed: ON, OFF, SLEEP, WAKE, PLAY, PAUSE, NEXT, PREV, PING, PING_STOP, SONG1-5, VOL:<0-100>, FREQ:<hz>`);
+  throw new Error(`Command "${command}" is not permitted. Allowed: MODE:0-6, ON, OFF, SLEEP, WAKE, PLAY, PAUSE, NEXT, PREV, PING, PING_STOP, VOL:<0-100>, FREQ:<hz>`);
 }
 type BleRuntime = typeof import('react-native-ble-plx');
 export type BluetoothSessionSnapshot = {
@@ -48,11 +51,47 @@ type ScanCandidate = {
   rank: number;
 };
 
+type WebBluetoothCharacteristic = {
+  value: DataView | null;
+  readValue(): Promise<DataView>;
+  startNotifications(): Promise<WebBluetoothCharacteristic>;
+  writeValueWithResponse?: (value: BufferSource) => Promise<void>;
+  writeValue?: (value: BufferSource) => Promise<void>;
+  addEventListener(type: 'characteristicvaluechanged', listener: (event: Event) => void): void;
+};
+
+type WebBluetoothDevice = {
+  id: string;
+  name: string | null;
+  gatt: {
+    connected: boolean;
+    connect(): Promise<{ getPrimaryService(uuid: string): Promise<{
+      getCharacteristic(uuid: string): Promise<WebBluetoothCharacteristic>;
+    }> }>;
+    disconnect(): void;
+  } | null;
+  addEventListener(type: 'gattserverdisconnected', listener: () => void): void;
+};
+
+type WebBluetoothApi = {
+  requestDevice(options: {
+    filters: { name: string }[];
+    optionalServices: string[];
+  }): Promise<WebBluetoothDevice>;
+};
+
 let bleRuntime: BleRuntime | null = null;
 let bleManager: BleManagerType | null = null;
 let connectedDevice: Device | null = null;
+let webDevice: WebBluetoothDevice | null = null;
+let webConnectedDevice: BallDevice | null = null;
+let webCommandCharacteristic: WebBluetoothCharacteristic | null = null;
+let webBatteryCharacteristic: WebBluetoothCharacteristic | null = null;
+let webDisconnectListenerDevice: WebBluetoothDevice | null = null;
 let lastKnownDeviceId: string | null = null;
 let lastDisconnectAt = 0;
+let connectionGeneration = 0;
+let commandWriteQueue: Promise<void> = Promise.resolve();
 const verifiedDeviceIds = new Set<string>();
 let disconnectSubscription: Subscription | null = null;
 let batterySubscription: Subscription | null = null;
@@ -70,8 +109,8 @@ function updateSessionSnapshot() {
   sessionSnapshot = {
     batteryIsCharging: sessionSnapshot.batteryIsCharging,
     batteryLevel: sessionSnapshot.batteryLevel,
-    connectedDevice: connectedDevice ? toBallDevice(connectedDevice) : null,
-    isConnected: connectedDevice !== null,
+    connectedDevice: connectedDevice ? toBallDevice(connectedDevice) : webConnectedDevice,
+    isConnected: connectedDevice !== null || webConnectedDevice !== null,
     canSendCommands: Boolean(COMMAND_SERVICE_UUID && COMMAND_CHARACTERISTIC_UUID),
   };
 }
@@ -114,6 +153,7 @@ function setBatteryInfo(nextBatteryInfo: { batteryIsCharging?: boolean | null; b
 }
 
 function setConnectedDevice(nextDevice: Device | null) {
+  connectionGeneration += 1;
   connectedDevice = nextDevice;
 
   if (nextDevice && hasExactTargetName(nextDevice)) {
@@ -288,7 +328,7 @@ function encodeCommandPayload(command: string): string {
 
 function getBleRuntime(): BleRuntime {
   if (Platform.OS === 'web') {
-    throw new Error('Bluetooth scanning is only available on Android or iPhone.');
+    throw new Error('Use the browser Web Bluetooth implementation on web.');
   }
 
   if (bleRuntime) {
@@ -304,6 +344,91 @@ function getBleRuntime(): BleRuntime {
       'Bluetooth support could not be loaded. Build and open a native development build first.'
     );
   }
+}
+
+export function getWebBluetoothAvailability(): 'supported' | 'insecure' | 'unsupported' {
+  const bluetooth = typeof navigator !== 'undefined'
+    ? (navigator as Navigator & { bluetooth?: WebBluetoothApi }).bluetooth : undefined;
+  if (typeof bluetooth?.requestDevice === 'function') return 'supported';
+  return typeof window !== 'undefined' && !window.isSecureContext ? 'insecure' : 'unsupported';
+}
+
+function getWebBluetooth(): WebBluetoothApi {
+  const availability = getWebBluetoothAvailability();
+  if (availability === 'insecure') {
+    throw new Error('Web Bluetooth requires a secure page. Use localhost or HTTPS.');
+  }
+  if (availability === 'unsupported') {
+    throw new Error('This browser does not provide the Web Bluetooth API. Use a compatible Bluetooth browser or a native development build.');
+  }
+  return (navigator as Navigator & { bluetooth: WebBluetoothApi }).bluetooth;
+}
+
+function applyWebBatteryValue(value: DataView | null): void {
+  if (!value) return;
+  const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  const batteryInfo = decodeBatteryInfo(bytesToBase64(bytes));
+  if (batteryInfo) setBatteryInfo(batteryInfo);
+}
+
+function handleWebDisconnect(): void {
+  connectionGeneration += 1;
+  webConnectedDevice = null;
+  webCommandCharacteristic = null;
+  webBatteryCharacteristic = null;
+  setBatteryInfo({ batteryIsCharging: null, batteryLevel: null });
+  updateSessionSnapshot();
+  emitSessionChange();
+}
+
+async function connectToWebBall(device: BallDevice): Promise<boolean> {
+  const selectedDevice = webDevice;
+  if (!selectedDevice || selectedDevice.id !== device.id || !selectedDevice.gatt) {
+    throw new Error('Select the Visioball again before connecting.');
+  }
+
+  if (selectedDevice.gatt.connected && webConnectedDevice?.id === device.id) return true;
+
+  const server = await selectedDevice.gatt.connect();
+  const service = await server.getPrimaryService(COMMAND_SERVICE_UUID);
+  webCommandCharacteristic = await service.getCharacteristic(COMMAND_CHARACTERISTIC_UUID);
+  connectionGeneration += 1;
+  webConnectedDevice = {
+    id: selectedDevice.id,
+    name: selectedDevice.name ?? TARGET_BLE_DEVICE_NAME,
+    localName: selectedDevice.name,
+    rssi: null,
+  };
+
+  if (webDisconnectListenerDevice !== selectedDevice) {
+    selectedDevice.addEventListener('gattserverdisconnected', handleWebDisconnect);
+    webDisconnectListenerDevice = selectedDevice;
+  }
+
+  try {
+    webBatteryCharacteristic = await service.getCharacteristic(BATTERY_CHARACTERISTIC_UUID);
+    if (webBatteryCharacteristic.value) applyWebBatteryValue(webBatteryCharacteristic.value);
+    try {
+      applyWebBatteryValue(await webBatteryCharacteristic.readValue());
+    } catch {
+      // Some firmware versions expose battery notifications without reads.
+    }
+    try {
+      await webBatteryCharacteristic.startNotifications();
+      webBatteryCharacteristic.addEventListener('characteristicvaluechanged', (event) => {
+        const characteristic = event.target as WebBluetoothCharacteristic | null;
+        applyWebBatteryValue(characteristic?.value ?? null);
+      });
+    } catch {
+      // Battery reporting is optional for command control.
+    }
+  } catch {
+    webBatteryCharacteristic = null;
+  }
+
+  updateSessionSnapshot();
+  emitSessionChange();
+  return true;
 }
 
 function getBleManager(): BleManagerType {
@@ -537,6 +662,11 @@ export function subscribeToBluetoothSession(listener: () => void): () => void {
 }
 
 async function requestBluetoothPermissions(): Promise<void> {
+  if (Platform.OS === 'web') {
+    getWebBluetooth();
+    return;
+  }
+
   getBleRuntime();
 
   if (Platform.OS !== 'android') {
@@ -566,6 +696,8 @@ async function requestBluetoothPermissions(): Promise<void> {
 }
 
 async function ensureBluetoothReady(): Promise<void> {
+  if (Platform.OS === 'web') return;
+
   const ble = getBleRuntime();
   const manager = getBleManager();
   const currentState = await manager.state();
@@ -661,6 +793,19 @@ export async function stopScanning(): Promise<void> {
 }
 
 export async function scanForVisioballs(): Promise<BallDevice[]> {
+  if (Platform.OS === 'web') {
+    webDevice = await getWebBluetooth().requestDevice({
+      filters: [{ name: TARGET_BLE_DEVICE_NAME }],
+      optionalServices: [COMMAND_SERVICE_UUID],
+    });
+    return [{
+      id: webDevice.id,
+      name: webDevice.name ?? TARGET_BLE_DEVICE_NAME,
+      localName: webDevice.name,
+      rssi: null,
+    }];
+  }
+
   await requestBluetoothPermissions();
   await ensureBluetoothReady();
 
@@ -759,6 +904,8 @@ export async function scanForVisioballs(): Promise<BallDevice[]> {
 }
 
 export async function connectToBall(device: BallDevice): Promise<boolean> {
+  if (Platform.OS === 'web') return connectToWebBall(device);
+
   await requestBluetoothPermissions();
   await ensureBluetoothReady();
   await stopScanning();
@@ -812,6 +959,12 @@ export async function connectToBall(device: BallDevice): Promise<boolean> {
 }
 
 export async function disconnectFromBall(): Promise<void> {
+  if (Platform.OS === 'web') {
+    webDevice?.gatt?.disconnect();
+    handleWebDisconnect();
+    return;
+  }
+
   if (!connectedDevice) {
     return;
   }
@@ -833,6 +986,70 @@ export async function clearRememberedBallDevice(): Promise<void> {
 
 export async function sendCommandToBall(command: string): Promise<void> {
   validateCommand(command);
+  await writeCommandToBall(command);
+}
+
+export async function sendLightConfiguration(color: { r: number; g: number; b: number }, intensity: number): Promise<void> {
+  const values = [color.r, color.g, color.b, intensity];
+  if (values.some(value => !Number.isInteger(value) || value < 0 || value > 255)) {
+    throw new Error('RGB and intensity must be integers between 0 and 255.');
+  }
+  await writeCommandToBall(JSON.stringify({
+    configuration: { light: { type: 'static', status: true, color: { r: color.r, g: color.g, b: color.b }, intensity } },
+  }));
+}
+
+export async function setBallLightEnabled(enabled: boolean): Promise<void> {
+  await writeCommandToBall(JSON.stringify({ configuration: { light: { status: enabled } } }));
+}
+
+export async function setBallLightIntensity(intensity: number): Promise<void> {
+  if (!Number.isInteger(intensity) || intensity < 0 || intensity > 255) {
+    throw new Error('Light intensity must be an integer between 0 and 255.');
+  }
+  await writeCommandToBall(JSON.stringify({ configuration: { light: { intensity } } }));
+}
+
+function writeCommandToBall(command: string): Promise<void> {
+  const generation = connectionGeneration;
+  const isConfiguration = command.startsWith('{');
+  const result = commandWriteQueue.then(() => writeCommand(command, generation, isConfiguration));
+  commandWriteQueue = result.catch(async () => {
+    // The firmware discards an unfinished configuration after five seconds.
+    if (isConfiguration && generation === connectionGeneration) {
+      await delay(CONFIGURATION_TIMEOUT_MS);
+    }
+  });
+  return result;
+}
+
+async function writeCommand(command: string, generation: number, isConfiguration: boolean): Promise<void> {
+  const ensureSameConnection = () => {
+    if (generation !== connectionGeneration) {
+      throw new Error('The ball connection changed before the command was sent.');
+    }
+  };
+  ensureSameConnection();
+
+  if (Platform.OS === 'web') {
+    if (!webCommandCharacteristic) throw new Error('No ball is connected.');
+    const characteristic = webCommandCharacteristic;
+    const payload = new TextEncoder().encode(command);
+    const chunkSize = isConfiguration ? CONFIGURATION_CHUNK_BYTES : payload.length;
+    for (let offset = 0; offset < payload.length; offset += chunkSize) {
+      ensureSameConnection();
+      const chunk = payload.slice(offset, offset + chunkSize);
+      if (characteristic.writeValueWithResponse) {
+        await characteristic.writeValueWithResponse(chunk);
+      } else if (characteristic.writeValue) {
+        await characteristic.writeValue(chunk);
+      } else {
+        throw new Error('The browser cannot write to the Visioball characteristic.');
+      }
+    }
+    return;
+  }
+
   await requestBluetoothPermissions();
   await ensureBluetoothReady();
 
@@ -847,7 +1064,25 @@ export async function sendCommandToBall(command: string): Promise<void> {
   }
 
   const { characteristic, refreshedDevice } = await resolveCommandTarget(connectedDevice);
+  ensureSameConnection();
   refreshConnectedDevice(refreshedDevice);
+  if (isConfiguration) {
+    if (!characteristic.isWritableWithResponse && characteristic.isWritableWithoutResponse) {
+      throw new Error('The ball does not support reliable configuration writes.');
+    }
+    for (let offset = 0; offset < command.length; offset += CONFIGURATION_CHUNK_BYTES) {
+      ensureSameConnection();
+      const chunk = encodeCommandPayload(command.slice(offset, offset + CONFIGURATION_CHUNK_BYTES));
+      if (characteristic.isWritableWithResponse) {
+        await characteristic.writeWithResponse(chunk);
+      } else {
+        await refreshedDevice.writeCharacteristicWithResponseForService(
+          COMMAND_SERVICE_UUID, COMMAND_CHARACTERISTIC_UUID, chunk
+        );
+      }
+    }
+    return;
+  }
   const payload = encodeCommandPayload(command);
 
   if (characteristic.isWritableWithResponse) {
@@ -884,6 +1119,8 @@ async function loadPersistedDeviceId(): Promise<void> {
 }
 
 export async function tryAutoReconnect(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+
   await loadPersistedDeviceId();
   if (!lastKnownDeviceId) return false;
   try {

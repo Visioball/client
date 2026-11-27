@@ -3,14 +3,15 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  Pressable,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
+    ActivityIndicator,
+    Alert,
+    FlatList,
+    Platform,
+    Pressable,
+    StatusBar,
+    StyleSheet,
+    Text,
+    View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -138,7 +139,7 @@ export default function ScanScreen() {
   const { connectToBall, disconnectFromBall, connectedDevice, isConnected } = useBluetoothSession();
 
   const [devices, setDevices] = useState<BallDevice[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Platform.OS !== 'web');
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [connectedDeviceId, setConnectedDeviceId] = useState<string | null>(
@@ -163,7 +164,7 @@ export default function ScanScreen() {
   }, [t]);
 
   useEffect(() => {
-    void loadDevices();
+    if (Platform.OS !== 'web') void loadDevices();
     return () => { void stopScanning(); };
   }, [loadDevices]);
 
@@ -368,6 +369,13 @@ export default function ScanScreen() {
             onPress={() => router.replace('/control')}
           >
             <Text style={styles.skipBtnText}>{t('skipConnection')}</Text>
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [styles.skipBtn, { flexDirection: 'row', gap: 8 }, pressed && styles.pressed]}
+            onPress={() => router.push('/play-games')}
+          >
+            <Ionicons name="game-controller-outline" size={20} color={theme.accent} />
+            <Text style={styles.skipBtnText}>Spellen</Text>
           </Pressable>
         </View>
 

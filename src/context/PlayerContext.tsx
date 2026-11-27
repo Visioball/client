@@ -1,40 +1,42 @@
 import { createContext, Dispatch, ReactNode, SetStateAction, useContext, useState } from 'react';
 
-export const TRACKS = [
-  { id: '1', title: 'Alien Signal',    duration: '0:03', genre: 'Sci-Fi',      command: 'SONG1' },
-  { id: '2', title: 'UFO Encounter',   duration: '0:02', genre: 'Sci-Fi',      command: 'SONG2' },
-  { id: '3', title: 'Zombie Invasion', duration: '0:05', genre: 'Horror',      command: 'SONG3' },
-  { id: '4', title: 'Police Sirens',   duration: '0:04', genre: 'Emergency',   command: 'SONG4' },
-  { id: '5', title: 'Vibrant Pulse',   duration: '0:03', genre: 'Electronic',  command: 'SONG5' },
+export const AUDIO_MODES = [
+  { id: 'music-box', title: '000_010 Music Box', category: 'SoundFont', command: 'MODE:0' },
+  { id: 'bowed-glass', title: '000_092 Bowed Glass', category: 'SoundFont', command: 'MODE:1' },
+  { id: 'metal-pad', title: '000_093 Metal Pad', category: 'SoundFont', command: 'MODE:2' },
+  { id: 'rain', title: '001_122 Rain', category: 'SoundFont', command: 'MODE:3' },
+  { id: 'bubble', title: '005_122 Bubble', category: 'SoundFont', command: 'MODE:4' },
+  { id: 'wav', title: 'WAV', category: 'DSP mode', command: 'MODE:5' },
+  { id: 'mozzi', title: 'Mozzi', category: 'Synth mode', command: 'MODE:6' },
 ] as const;
 
-export type Track = typeof TRACKS[number];
+export type AudioMode = typeof AUDIO_MODES[number];
 
 type PlayerStateType = {
   isPlaying: boolean;
-  trackIndex: number;
+  modeIndex: number;
   volume: number;
   setIsPlaying: Dispatch<SetStateAction<boolean>>;
-  setTrackIndex: Dispatch<SetStateAction<number>>;
+  setModeIndex: Dispatch<SetStateAction<number>>;
   setVolume: Dispatch<SetStateAction<number>>;
 };
 
 const PlayerStateContext = createContext<PlayerStateType>({
   isPlaying: false,
-  trackIndex: 0,
+  modeIndex: 0,
   volume: 5,
   setIsPlaying: () => {},
-  setTrackIndex: () => {},
+  setModeIndex: () => {},
   setVolume: () => {},
 });
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [trackIndex, setTrackIndex] = useState(0);
+  const [modeIndex, setModeIndex] = useState(0);
   const [volume, setVolume] = useState(5);
 
   return (
-    <PlayerStateContext.Provider value={{ isPlaying, trackIndex, volume, setIsPlaying, setTrackIndex, setVolume }}>
+    <PlayerStateContext.Provider value={{ isPlaying, modeIndex, volume, setIsPlaying, setModeIndex, setVolume }}>
       {children}
     </PlayerStateContext.Provider>
   );

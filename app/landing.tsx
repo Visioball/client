@@ -5,27 +5,29 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
-  Animated,
-  Alert,
-  Dimensions,
-  InteractionManager,
-  Modal,
-  PanResponder,
-  Pressable,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
+    ActivityIndicator,
+    Alert,
+    Animated,
+    Dimensions,
+    InteractionManager,
+    Modal,
+    PanResponder,
+    Pressable,
+    ScrollView,
+    StatusBar,
+    StyleSheet,
+    Text,
+    View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { FrequencySlider } from '@/src/components/FrequencySlider';
 import { BackgroundDust, TexturedVisioball } from '@/src/components/VisioballModel';
 import { useI18n } from '@/src/context/I18nContext';
-import { TRACKS, usePlayerState } from '@/src/context/PlayerContext';
+import { AUDIO_MODES, usePlayerState } from '@/src/context/PlayerContext';
 import { ThemeColors, useTheme } from '@/src/context/ThemeContext';
 import { useBluetoothSession } from '@/src/hooks/useBluetoothSession';
+import { setBallLightEnabled, setBallLightIntensity } from '@/src/services/bluetoothService';
 import { loadDevicePreset, saveDevicePreset } from '@/src/services/devicePresetStorage';
 import { configureThreeNativeRenderer } from '@/src/utils/configureThreeNativeRenderer';
 
@@ -127,6 +129,7 @@ function makeStyles(theme: ThemeColors) {
       backgroundColor: theme.cardAlt,
       borderTopLeftRadius: 28, borderTopRightRadius: 28,
       padding: 20, paddingBottom: 48,
+      maxHeight: '90%',
       borderTopWidth: 2, borderLeftWidth: 1, borderRightWidth: 1,
       borderColor: 'rgba(15,118,110,0.45)',
     },
@@ -173,6 +176,14 @@ function makeStyles(theme: ThemeColors) {
     },
     routineSaveText: { color: theme.accent, fontSize: 14, fontWeight: '800' },
     routineStatus: { color: theme.textMuted, fontSize: 11, fontWeight: '600', textAlign: 'center', marginTop: 9 },
+    lightButtonRow: { flexDirection: 'row', gap: 12, marginBottom: 12 },
+    lightButton: {
+      flex: 1, backgroundColor: theme.card, borderRadius: 14, padding: 12,
+      borderWidth: 1, borderColor: theme.border, alignItems: 'center',
+    },
+    lightButtonText: { color: theme.text, fontSize: 14, fontWeight: '700' },
+    lightHint: { color: theme.textMuted, fontSize: 11, marginBottom: 10 },
+    disabled: { opacity: 0.45 },
     pressed: { opacity: 0.75, transform: [{ scale: 0.97 }] },
   });
 }
@@ -184,8 +195,8 @@ export default function LandingPage() {
   const { t } = useI18n();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const { isConnected, canSendCommands, sendCommandToBall } = useBluetoothSession();
-  const { isPlaying, trackIndex, setIsPlaying, setTrackIndex } = usePlayerState();
-  const currentTrack = TRACKS[trackIndex] ?? TRACKS[0];
+  const { isPlaying, modeIndex, setIsPlaying, setModeIndex } = usePlayerState();
+  const currentMode = AUDIO_MODES[modeIndex] ?? AUDIO_MODES[0];
 
   const [showOptions, setShowOptions] = useState(false);
   const [speed, setSpeed] = useState(12);
@@ -194,6 +205,10 @@ export default function LandingPage() {
   const [lightMode, setLightMode] = useState<LightMode>('Constant');
   const [hasSavedRoutine, setHasSavedRoutine] = useState(false);
   const [volume, setVolume] = useState(5);
+  const [lightBrightness, setLightBrightness] = useState(16);
+  const [lightSending, setLightSending] = useState(false);
+  const lastLightBrightness = useRef(16);
+  const lightSendingRef = useRef(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -240,11 +255,11 @@ export default function LandingPage() {
     void sendCommandToBall(command).catch(() => {});
   }, [canSendCommands, isConnected, sendCommandToBall]);
 
-  const selectTrackAndPlay = useCallback((nextTrackIndex: number) => {
-    const nextTrack = TRACKS[nextTrackIndex] ?? TRACKS[0];
+  const selectAudioMode = useCallback((nextModeIndex: number) => {
+    const nextMode = AUDIO_MODES[nextModeIndex] ?? AUDIO_MODES[0];
     const canPlayOnBall = isConnected && canSendCommands;
 
-    setTrackIndex(nextTrackIndex);
+    setModeIndex(nextModeIndex);
     setIsPlaying(canPlayOnBall);
 
     if (!canPlayOnBall) {
@@ -252,10 +267,10 @@ export default function LandingPage() {
     }
 
     void (async () => {
-      await sendCommandToBall(nextTrack.command);
+      await sendCommandToBall(nextMode.command);
       await sendCommandToBall('PLAY');
     })().catch(() => {});
-  }, [canSendCommands, isConnected, sendCommandToBall, setIsPlaying, setTrackIndex]);
+  }, [canSendCommands, isConnected, sendCommandToBall, setIsPlaying, setModeIndex]);
 
   const togglePlay = () => {
     if (!isConnected || !canSendCommands) {
@@ -269,17 +284,41 @@ export default function LandingPage() {
   };
 
   const skipNext = () => {
-    selectTrackAndPlay((trackIndex + 1) % TRACKS.length);
+    selectAudioMode((modeIndex + 1) % AUDIO_MODES.length);
   };
 
   const skipPrev = () => {
-    selectTrackAndPlay((trackIndex - 1 + TRACKS.length) % TRACKS.length);
+    selectAudioMode((modeIndex - 1 + AUDIO_MODES.length) % AUDIO_MODES.length);
   };
 
   const handleVolumeComplete = (nextVolume: number) => {
     const roundedVolume = Math.round(nextVolume);
     setVolume(roundedVolume);
     sendHardwareCommand(`VOL:${roundedVolume}`);
+  };
+
+  const sendLightUpdate = async (send: () => Promise<void>, onSuccess?: () => void) => {
+    if (!isConnected || !canSendCommands || lightSendingRef.current) return;
+    lightSendingRef.current = true;
+    setLightSending(true);
+    try {
+      await send();
+      onSuccess?.();
+    } catch (error) {
+      setLightBrightness(lastLightBrightness.current);
+      Alert.alert(t('cmdFailed'), error instanceof Error ? error.message : t('bleNotReady'));
+    } finally {
+      lightSendingRef.current = false;
+      setLightSending(false);
+    }
+  };
+
+  const handleLightBrightnessComplete = (value: number) => {
+    const percent = Math.round(value);
+    void sendLightUpdate(
+      () => setBallLightIntensity(Math.round(percent * 255 / 100)),
+      () => { lastLightBrightness.current = percent; }
+    );
   };
 
   const ballPan = useRef(PanResponder.create({
@@ -382,8 +421,8 @@ export default function LandingPage() {
                   <Ionicons name="musical-notes" size={20} color={theme.accent} />
                 </View>
                 <View style={styles.trackInfo}>
-                  <Text style={styles.trackTitle} numberOfLines={1}>{currentTrack.title}</Text>
-                  <Text style={styles.trackMeta}>{currentTrack.genre} · {currentTrack.duration}</Text>
+                  <Text style={styles.trackTitle} numberOfLines={1}>{currentMode.title}</Text>
+                  <Text style={styles.trackMeta}>{currentMode.category}</Text>
                 </View>
                 {displayIsPlaying && (
                   <View style={styles.playingBadge}>
@@ -496,6 +535,42 @@ export default function LandingPage() {
               </Pressable>
             </View>
 
+            <ScrollView keyboardShouldPersistTaps="handled">
+            <Text style={styles.segLabel}>{t('lightControls')}</Text>
+            <View style={styles.lightButtonRow}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!isConnected || !canSendCommands || lightSending}
+                onPress={() => void sendLightUpdate(() => setBallLightEnabled(true))}
+                style={({ pressed }) => [styles.lightButton, (!isConnected || !canSendCommands || lightSending) && styles.disabled, pressed && styles.pressed]}
+              >
+                <Text style={styles.lightButtonText}>{t('lightOn')}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!isConnected || !canSendCommands || lightSending}
+                onPress={() => void sendLightUpdate(() => setBallLightEnabled(false))}
+                style={({ pressed }) => [styles.lightButton, (!isConnected || !canSendCommands || lightSending) && styles.disabled, pressed && styles.pressed]}
+              >
+                <Text style={styles.lightButtonText}>{t('lightOff')}</Text>
+              </Pressable>
+            </View>
+            <View style={styles.volumeHeader}>
+              <Text style={styles.segLabel}>{t('lightBrightness')}</Text>
+              <Text style={styles.volumeValue}>{lightBrightness}%</Text>
+            </View>
+            <FrequencySlider
+              value={lightBrightness}
+              minimumValue={0}
+              maximumValue={100}
+              step={1}
+              disabled={!isConnected || !canSendCommands || lightSending}
+              onValueChange={setLightBrightness}
+              onSlidingComplete={handleLightBrightnessComplete}
+            />
+            <Text style={styles.lightHint}>{t('lightBrightnessHint')}</Text>
+            {!isConnected || !canSendCommands ? <Text style={styles.lightHint}>{t('connectFirst')}</Text> : null}
+
             <View style={styles.stepperRow}>
               {([
                 { key: 'speed', val: speed, set: setSpeed },
@@ -542,6 +617,7 @@ export default function LandingPage() {
               <Ionicons color={theme.accent} name="bookmark-outline" size={18} />
               <Text style={styles.routineSaveText}>{t('saveRoutine')}</Text>
             </Pressable>
+            </ScrollView>
             <Text style={styles.routineStatus}>{t(hasSavedRoutine ? 'routineSaved' : 'routineNotSaved')}</Text>
 
             <Pressable

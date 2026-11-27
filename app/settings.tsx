@@ -1,20 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Notifications from 'expo-notifications';
 import type { Href } from 'expo-router';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import * as Notifications from 'expo-notifications';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo } from 'react';
 import {
-  Alert,
-  BackHandler,
-  Platform,
-  Pressable,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
+    Alert,
+    BackHandler,
+    Platform,
+    Pressable,
+    ScrollView,
+    StatusBar,
+    StyleSheet,
+    Switch,
+    Text,
+    View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -120,9 +120,10 @@ type ToggleRowProps = {
   onValueChange: (value: boolean) => void;
   styles: ReturnType<typeof makeStyles>;
   subtitle: string;
+  theme: ThemeColors;
   value: boolean;
 };
-function ToggleRow({ label, onValueChange, styles, subtitle, value }: ToggleRowProps) {
+function ToggleRow({ label, onValueChange, styles, subtitle, theme, value }: ToggleRowProps) {
   return (
     <View style={styles.row}>
       <View style={styles.rowText}>
@@ -280,6 +281,7 @@ export default function SettingsScreen() {
             onValueChange={toggleTheme}
             styles={styles}
             subtitle={t('darkModeDesc')}
+            theme={theme}
             value={isDark}
           />
         </Section>
@@ -311,6 +313,7 @@ export default function SettingsScreen() {
             onValueChange={setPushNotifications}
             styles={styles}
             subtitle={t('pushNotificationsDesc')}
+            theme={theme}
             value={pushNotifications}
           />
           <Separator styles={styles} />
@@ -319,6 +322,7 @@ export default function SettingsScreen() {
             onValueChange={setConnectionAlerts}
             styles={styles}
             subtitle={t('connectionAlertsDesc')}
+            theme={theme}
             value={connectionAlerts}
           />
           <Separator styles={styles} />
@@ -327,6 +331,7 @@ export default function SettingsScreen() {
             onValueChange={setBatteryWarnings}
             styles={styles}
             subtitle={t('batteryWarningsDesc')}
+            theme={theme}
             value={batteryWarnings}
           />
         </Section>

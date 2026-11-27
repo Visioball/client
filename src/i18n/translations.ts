@@ -51,6 +51,11 @@ const en: TranslationMap = {
   motorDynamic: 'Dynamic',
   motorRandom: 'Random',
   lightMode: 'LIGHT MODE',
+  lightControls: 'LIGHT',
+  lightOn: 'Turn on',
+  lightOff: 'Turn off',
+  lightBrightness: 'BRIGHTNESS',
+  lightBrightnessHint: 'Drag to set brightness. The displayed value is not read from the ball.',
   lightConstant: 'Constant',
   lightBreathing: 'Breathing',
   lightHeartbeat: 'Heartbeat',
@@ -93,7 +98,7 @@ const en: TranslationMap = {
 
   // Sound
   soundLibrary: 'SOUND LIBRARY',
-  allTracks: 'ALL TRACKS',
+  allTracks: 'AVAILABLE MODES',
 
   // Radar
   radarSearching: 'Searching',
@@ -174,6 +179,11 @@ const nl: TranslationMap = {
   motorDynamic: 'Dynamisch',
   motorRandom: 'Willekeurig',
   lightMode: 'LICHTMODUS',
+  lightControls: 'LICHT',
+  lightOn: 'Aanzetten',
+  lightOff: 'Uitzetten',
+  lightBrightness: 'HELDERHEID',
+  lightBrightnessHint: 'Versleep om te dimmen. De weergegeven waarde wordt niet uit de bal gelezen.',
   lightConstant: 'Constant',
   lightBreathing: 'Ademend',
   lightHeartbeat: 'Hartslag',
@@ -214,7 +224,7 @@ const nl: TranslationMap = {
   scan: 'Scannen',
 
   soundLibrary: 'GELUIDSBIBLIOTHEEK',
-  allTracks: 'ALLE NUMMERS',
+  allTracks: 'BESCHIKBARE MODI',
 
   radarSearching: 'Zoeken',
   radarSubtitle: 'Breng de bal binnen bereik',
@@ -292,6 +302,11 @@ const fr: TranslationMap = {
   motorDynamic: 'Dynamique',
   motorRandom: 'Aléatoire',
   lightMode: 'MODE LUMIÈRE',
+  lightControls: 'LUMIÈRE',
+  lightOn: 'Allumer',
+  lightOff: 'Éteindre',
+  lightBrightness: 'LUMINOSITÉ',
+  lightBrightnessHint: 'Faites glisser pour régler. La valeur affichée ne provient pas du ballon.',
   lightConstant: 'Constant',
   lightBreathing: 'Respiration',
   lightHeartbeat: 'Battement',
@@ -332,7 +347,7 @@ const fr: TranslationMap = {
   scan: 'Scanner',
 
   soundLibrary: 'BIBLIOTHÈQUE SONORE',
-  allTracks: 'TOUTES LES PISTES',
+  allTracks: 'MODES DISPONIBLES',
 
   radarSearching: 'Recherche',
   radarSubtitle: 'Approchez le ballon',
@@ -410,6 +425,11 @@ const de: TranslationMap = {
   motorDynamic: 'Dynamisch',
   motorRandom: 'Zufällig',
   lightMode: 'LICHTMODUS',
+  lightControls: 'LICHT',
+  lightOn: 'Einschalten',
+  lightOff: 'Ausschalten',
+  lightBrightness: 'HELLIGKEIT',
+  lightBrightnessHint: 'Zum Einstellen ziehen. Der angezeigte Wert wird nicht vom Ball gelesen.',
   lightConstant: 'Konstant',
   lightBreathing: 'Atmend',
   lightHeartbeat: 'Herzschlag',
@@ -450,7 +470,7 @@ const de: TranslationMap = {
   scan: 'Scannen',
 
   soundLibrary: 'SOUNDBIBLIOTHEK',
-  allTracks: 'ALLE TITEL',
+  allTracks: 'VERFÜGBARE MODI',
 
   radarSearching: 'Suchen',
   radarSubtitle: 'Ball in Reichweite bringen',
@@ -528,6 +548,11 @@ const bg: TranslationMap = {
   motorDynamic: 'Динамичен',
   motorRandom: 'Случаен',
   lightMode: 'РЕЖИМ СВЕТЛИНА',
+  lightControls: 'СВЕТЛИНА',
+  lightOn: 'Включи',
+  lightOff: 'Изключи',
+  lightBrightness: 'ЯРКОСТ',
+  lightBrightnessHint: 'Плъзнете за настройка. Показаната стойност не се прочита от топката.',
   lightConstant: 'Постоянна',
   lightBreathing: 'Дишаща',
   lightHeartbeat: 'Сърдечен ритъм',
@@ -568,7 +593,7 @@ const bg: TranslationMap = {
   scan: 'Сканирай',
 
   soundLibrary: 'ЗВУКОВА БИБЛИОТЕКА',
-  allTracks: 'ВСИЧКИ ПИСТИ',
+  allTracks: 'НАЛИЧНИ РЕЖИМИ',
 
   radarSearching: 'Търсене',
   radarSubtitle: 'Приближете топката в обхвата',

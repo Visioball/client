@@ -24,6 +24,7 @@ export default function RootLayout() {
                 <Stack.Screen name="landing" options={{ headerShown: false }} />
                 <Stack.Screen name="radar" options={{ headerShown: false }} />
                 <Stack.Screen name="sound" options={{ headerShown: false }} />
+                <Stack.Screen name="play-games" options={{ headerShown: false }} />
                 <Stack.Screen name="settings" options={{ headerShown: false }} />
                 <Stack.Screen name="privacy" options={{ headerShown: false }} />
                 <Stack.Screen name="terms" options={{ headerShown: false }} />
