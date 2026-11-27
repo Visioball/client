@@ -7,8 +7,33 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-async function createSession(write, platform = 'web') {
+async function createSession(write, platform = 'web', initialStatus = null, disconnectDuringRead = false, audioModes = null) {
   const timers = [];
+  let statusListener;
+  let disconnectListener;
+  let discoveryCount = 0;
+  const statusValue = initialStatus ? Uint8Array.from(initialStatus) : null;
+  const catalogValue = audioModes ? Buffer.from(JSON.stringify({ version: 1, modes: audioModes })) : null;
+  const catalog = {
+    uuid: 'a1b2c3d4-1111-2222-3333-abcdefabcdf1',
+    isReadable: true,
+    async readValue() { return new DataView(catalogValue.buffer, catalogValue.byteOffset, catalogValue.length); },
+    async read() { return { value: catalogValue.toString('base64') }; },
+  };
+  const status = {
+    uuid: 'a1b2c3d4-1111-2222-3333-abcdefabcdf0',
+    isReadable: true,
+    isNotifiable: true,
+    value: statusValue ? new DataView(statusValue.buffer) : null,
+    async readValue() {
+      if (disconnectDuringRead) disconnectListener();
+      return this.value;
+    },
+    async read() { return { value: Buffer.from(statusValue).toString('base64') }; },
+    async startNotifications() { return this; },
+    addEventListener(_type, listener) { statusListener = listener; },
+    removeEventListener() { statusListener = undefined; },
+  };
   const characteristic = {
     uuid: 'beb5483e-36e1-4688-b7f5-ea07361b26a8',
     isWritableWithResponse: true,
@@ -21,11 +46,11 @@ async function createSession(write, platform = 'web') {
     name: 'Visioball',
     localName: 'Visioball',
     rssi: null,
-    async discoverAllServicesAndCharacteristics() { return this; },
+    async discoverAllServicesAndCharacteristics() { discoveryCount += 1; return this; },
     async services() {
       return [{
         uuid: '4fafc201-1fb5-459e-8fcc-c5c9c331914b',
-        async characteristics() { return [characteristic]; },
+        async characteristics() { return [characteristic, ...(initialStatus ? [status] : []), ...(audioModes ? [catalog] : [])]; },
       }];
     },
     gatt: {
@@ -36,7 +61,9 @@ async function createSession(write, platform = 'web') {
           async getPrimaryService() {
             return {
               async getCharacteristic(uuid) {
-                if (uuid.startsWith('a1b2c3d4')) throw new Error('No battery characteristic');
+                if (uuid === catalog.uuid && audioModes) return catalog;
+                if (uuid === status.uuid && initialStatus) return status;
+                if (uuid.startsWith('a1b2c3d4')) throw new Error('Characteristic unavailable');
                 return characteristic;
               },
             };
@@ -45,7 +72,11 @@ async function createSession(write, platform = 'web') {
       },
       disconnect() { this.connected = false; },
     },
-    addEventListener() {},
+    addEventListener(_type, listener) { disconnectListener = listener; },
+    monitorCharacteristicForService(_service, _uuid, listener) {
+      statusListener = (_event) => listener(null, { value: Buffer.from(status.value.buffer).toString('base64') });
+      return { remove() { statusListener = undefined; } };
+    },
   };
   class BleManager {
     async state() { return 'PoweredOn'; }
@@ -58,6 +89,11 @@ async function createSession(write, platform = 'web') {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText;
   const exports = {};
+  const protocolSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'communicationProtocol.ts'), 'utf8');
+  const protocolExports = {};
+  vm.runInNewContext(ts.transpileModule(protocolSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, { exports: protocolExports, Error });
   vm.runInNewContext(js, {
     exports,
     require(name) {
@@ -67,22 +103,66 @@ async function createSession(write, platform = 'web') {
         return { default: { async setItem() {} } };
       }
       if (name === '../utils/storage') return { STORAGE_KEYS: {} };
+      if (name === './communicationProtocol') return protocolExports;
       throw new Error(`Unexpected import: ${name}`);
     },
     navigator: { bluetooth: { async requestDevice() { return device; } } },
     TextEncoder,
+    Error,
     setTimeout(callback, ms) { timers.push(ms); return setTimeout(callback, 0); },
     clearTimeout,
     setInterval,
     clearInterval,
-    console,
+    console: { warn() {} },
   });
+
   const [ball] = platform === 'web'
     ? await exports.scanForVisioballs()
     : [{ id: 'ball', name: 'Visioball' }];
-  await exports.connectToBall(ball);
-  return { service: exports, timers };
+  const connected = await exports.connectToBall(ball);
+  if (platform !== 'web') await new Promise(resolve => setImmediate(resolve));
+  function notify(bytes) {
+    const data = Uint8Array.from(bytes);
+    status.value = new DataView(data.buffer);
+    statusListener?.({ target: status });
+  }
+  return { service: exports, timers, notify, connected, getDiscoveryCount: () => discoveryCount };
 }
+
+const catalogEntries = [
+  { index: 0, name: 'Musicbox', type: 'sf2' },
+  { index: 1, name: 'Piano', type: 'sf2' },
+  { index: 2, name: 'Xylophone', type: 'sf2' },
+  { index: 3, name: 'Fireball', type: 'wav' },
+  { index: 4, name: 'Hedwigs Theme', type: 'wav' },
+  { index: 5, name: 'Synth', type: 'synth' },
+];
+
+for (const platform of ['web', 'ios']) {
+  test(`${platform} reads the ball audio catalog and confirms selections from status v2`, async () => {
+    let notifySelection;
+    const { service, notify } = await createSession(async bytes => {
+      if (Buffer.from(bytes).toString() === 'MODE:4') notifySelection();
+    }, platform, [2, 0, 40, 1, 0, 5], false, catalogEntries);
+    const modes = service.getBluetoothSessionSnapshot().audioModes;
+    assert.deepEqual(Array.from(modes, mode => mode.title), catalogEntries.map(entry => entry.name));
+    assert.equal(modes[4].category, 'WAV DSP');
+    assert.equal(modes[4].id, 'hedwigs-theme');
+    assert.equal(service.getBluetoothSessionSnapshot().audioCatalogError, null);
+    notifySelection = () => notify([2, 2, 40, 1, 0, 4]);
+    await service.selectBallAudioMode(4);
+    assert.equal(service.getBluetoothSessionSnapshot().deviceStatus.audioModeIndex, 4);
+    await assert.rejects(service.selectBallAudioMode(24), /not available/);
+    notify([2, 0, 40, 1, 0, 255]);
+    assert.equal(service.getBluetoothSessionSnapshot().deviceStatus.audioModeIndex, null);
+  });
+}
+
+test('missing audio catalog reports an error instead of showing hardcoded tracks', async () => {
+  const { service } = await createSession(async () => {});
+  assert.equal(service.getBluetoothSessionSnapshot().audioModes.length, 0);
+  assert.match(service.getBluetoothSessionSnapshot().audioCatalogError, /unavailable/i);
+});
 
 test('light configurations are chunked and serialized with other commands', async () => {
   const writes = [];
@@ -101,6 +181,45 @@ test('light configurations are chunked and serialized with other commands', asyn
   await assert.rejects(service.setBallLightIntensity(256), /between 0 and 255/);
 });
 
+for (const platform of ['web', 'ios']) {
+  test(`${platform} reads and updates the versioned device status`, async () => {
+    const { service, notify } = await createSession(async () => {}, platform, [1, 3, 128, 42, 0]);
+    let snapshot = service.getBluetoothSessionSnapshot();
+    assert.equal(snapshot.deviceStatus.lightEnabled, true);
+    assert.equal(snapshot.deviceStatus.audioPlaying, true);
+    assert.equal(snapshot.deviceStatus.audioVolume, 42);
+    assert.equal(snapshot.deviceStatus.batteryLevel, null);
+    const confirmed = service.waitForDeviceStatus(value => !value.lightEnabled);
+    notify([1, 28, 64, 0, 75]);
+    await confirmed;
+    snapshot = service.getBluetoothSessionSnapshot();
+    assert.equal(snapshot.deviceStatus.lightEnabled, false);
+    assert.equal(snapshot.deviceStatus.lightIntensity, 64);
+    assert.equal(snapshot.batteryLevel, 75);
+    assert.equal(snapshot.batteryIsCharging, true);
+    notify([2, 0, 0, 0, 0]);
+    assert.equal(service.getBluetoothSessionSnapshot().deviceStatus, null);
+    assert.match(service.getBluetoothSessionSnapshot().deviceStatusError, /unsupported/);
+  });
+}
+
+test('disconnecting during the initial web status read does not report a successful connection', async () => {
+  const { service, connected } = await createSession(async () => {}, 'web', [1, 3, 128, 42, 0], true);
+  assert.equal(connected, false);
+  assert.equal(service.getBluetoothSessionSnapshot().isConnected, false);
+  assert.equal(service.getBluetoothSessionSnapshot().deviceStatus, null);
+});
+
+test('a superseded status confirmation can be cancelled', async () => {
+  const { service, notify } = await createSession(async () => {}, 'web', [1, 3, 128, 42, 0]);
+  const controller = new AbortController();
+  const confirmation = service.waitForDeviceStatus(status => status.audioVolume === 30, controller.signal);
+  controller.abort();
+  await assert.rejects(confirmation, /cancelled/);
+  notify([1, 3, 128, 30, 0]);
+  assert.equal(service.getBluetoothSessionSnapshot().deviceStatus.audioVolume, 30);
+});
+
 test('native BLE writes send the same ordered 20-byte configuration chunks', async () => {
   const writes = [];
   const { service } = await createSession(async bytes => {
@@ -109,6 +228,14 @@ test('native BLE writes send the same ordered 20-byte configuration chunks', asy
   }, 'ios');
   await Promise.all([service.setBallLightIntensity(255), service.sendCommandToBall('PAUSE')]);
   assert.equal(writes.join(''), '{"configuration":{"light":{"intensity":255}}}PAUSE');
+});
+
+test('native BLE commands reuse the characteristic discovered at connection', async () => {
+  const { service, getDiscoveryCount } = await createSession(async () => {}, 'ios');
+  const afterConnection = getDiscoveryCount();
+  await service.sendCommandToBall('PLAY');
+  await service.sendCommandToBall('VOL:30');
+  assert.equal(getDiscoveryCount(), afterConnection);
 });
 
 test('failed configuration waits for firmware timeout before the next command', async () => {

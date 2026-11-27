@@ -1,13 +1,12 @@
 import { Platform } from 'react-native';
 
-import { AUDIO_MODES } from '../context/PlayerContext';
-import { sendCommandToBall, sendLightConfiguration } from './bluetoothService';
+import { getBluetoothSessionSnapshot, selectBallAudioMode, sendCommandToBall, sendLightConfiguration } from './bluetoothService';
 
 export type ServerGame = {
   id: string;
   title: string;
   definition: {
-    audioType: 'music-box' | 'wav';
+    audioType: string;
     volume: number;
     light: { type: 'static'; status: true; intensity: number; color: { r: number; g: number; b: number } };
   };
@@ -33,7 +32,9 @@ function byte(value: unknown): value is number {
 function parseGame(value: unknown): ServerGame | null {
   if (!object(value) || !object(value.definition)) return null;
   const definition = value.definition;
-  if (definition.audioType !== 'music-box' && definition.audioType !== 'wav') return null;
+  if (typeof definition.audioType !== 'string' || !definition.audioType.trim()) {
+    throw new Error('Een spel bevat een ongeldig audiotype.');
+  }
   const light = definition.light;
   if (typeof value.id !== 'string' || typeof value.title !== 'string' || !value.title.trim() ||
       !byte(definition.volume) || definition.volume > 100 || !object(light) ||
@@ -74,9 +75,10 @@ export async function fetchGames(apiUrl: string): Promise<ServerGame[]> {
 export async function startGame(game: ServerGame): Promise<number> {
   const validated = parseGame(game);
   if (!validated) throw new Error('Dit audiotype wordt niet ondersteund.');
-  const modeIndex = AUDIO_MODES.findIndex(mode => mode.id === validated.definition.audioType);
+  const audioModes = getBluetoothSessionSnapshot().audioModes;
+  const modeIndex = audioModes.findIndex(mode => mode.id === validated.definition.audioType);
   if (modeIndex < 0) throw new Error('Dit audiotype is niet beschikbaar.');
-  await sendCommandToBall(AUDIO_MODES[modeIndex].command);
+  await selectBallAudioMode(audioModes[modeIndex].index);
   await sendCommandToBall(`VOL:${validated.definition.volume}`);
   await sendLightConfiguration(validated.definition.light.color, validated.definition.light.intensity);
   await sendCommandToBall('PLAY');

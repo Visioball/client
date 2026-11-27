@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 type ExpoGLContextPatch = {
   UNPACK_COLORSPACE_CONVERSION_WEBGL?: number;
   UNPACK_FLIP_Y_WEBGL?: number;
@@ -19,6 +21,7 @@ const createNoopLoseContextExtension = () => ({
 });
 
 export function configureThreeNativeRenderer({ gl }: ThreeNativeRendererState) {
+  if (Platform.OS === 'web') return;
   const context = gl?.getContext?.();
 
   if (!context || context.__VISIOBAL_NATIVE_GL_PATCHED__) {

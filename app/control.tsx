@@ -8,37 +8,35 @@ import {
     ActivityIndicator,
     Alert,
     Animated,
-    Dimensions,
     Easing,
     InteractionManager,
     PanResponder,
     Platform,
     Pressable,
+    ScrollView,
     StatusBar,
     StyleSheet,
     Text,
     View,
+    useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LinearGradient } from 'expo-linear-gradient';
 
-import { FrequencySlider } from '@/src/components/FrequencySlider';
+import { LightControls } from '@/src/components/LightControls';
+import { LevelControl } from '@/src/components/LevelControl';
 import { BackgroundDust, TexturedVisioball } from '@/src/components/VisioballModel';
 import { useI18n } from '@/src/context/I18nContext';
-import { AUDIO_MODES, usePlayerState } from '@/src/context/PlayerContext';
+import { usePlayerState } from '@/src/context/PlayerContext';
 import { ThemeColors, useTheme } from '@/src/context/ThemeContext';
 import { useBluetoothSession } from '@/src/hooks/useBluetoothSession';
+import { useLatestValueSender } from '@/src/hooks/useLatestValueSender';
+import { getBluetoothSessionSnapshot, waitForDeviceStatus } from '@/src/services/bluetoothService';
 import { configureThreeNativeRenderer } from '@/src/utils/configureThreeNativeRenderer';
 
-const { width, height } = Dimensions.get('window');
-const VOLUME_STEPS = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-const PEEK_HEIGHT = 43;
+const PEEK_HEIGHT = 80;
 const CONTROLS_MENU_HEIGHT_OFFSET = 1;
-const SHEET_HEIGHT = Math.min(
-  height - 72,
-  Math.max(height * 0.61, 480)
-) - CONTROLS_MENU_HEIGHT_OFFSET;
 
 function clamp(v: number, lo: number, hi: number) { return Math.min(Math.max(v, lo), hi); }
 
@@ -54,11 +52,11 @@ function batteryIconName(level: number): keyof typeof Ionicons.glyphMap {
   return 'battery-dead-outline';
 }
 
-function makeStyles(theme: ThemeColors, isDark: boolean) {
+function makeStyles(theme: ThemeColors, isDark: boolean, stageSize: number) {
   return StyleSheet.create({
     screen: { flex: 1, backgroundColor: theme.bgDeep },
-    ballStage: { height: Math.min(width * 0.88, 340), alignItems: 'center', justifyContent: 'center' },
-    canvasWrap: { width: Math.min(width, 390), height: Math.min(width * 0.82, 320) },
+    ballStage: { height: stageSize, alignItems: 'center', justifyContent: 'center' },
+    canvasWrap: { width: stageSize, height: stageSize },
     stageSeparator: { height: 1, backgroundColor: 'rgba(69,220,192,0.18)', marginHorizontal: 20 },
     content: { flex: 1, paddingHorizontal: 20 },
     statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 16, marginBottom: 20 },
@@ -68,15 +66,8 @@ function makeStyles(theme: ThemeColors, isDark: boolean) {
     statusDotOff: { backgroundColor: isDark ? '#F59E0B' : '#6B80CC' },
     statusText: { color: '#22C55E', fontSize: 12, fontWeight: '800' },
     statusTextOff: { color: isDark ? '#F59E0B' : '#5A6FA0' },
-    sectionLabel: { color: theme.textSubtle, fontSize: 10, fontWeight: '800', letterSpacing: 2 },
-    volHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
-    volVal: { color: theme.accent, fontSize: 12, fontWeight: '900' },
-    ticksRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginTop: 4 },
-    tickItem: { alignItems: 'center', gap: 3 },
-    tickDot: { width: 3, height: 5, borderRadius: 1.5, backgroundColor: theme.tickInactive },
-    tickDotActive: { backgroundColor: theme.accent },
-    tickLabel: { color: theme.tickLabel, fontSize: 8, fontWeight: '700' },
-    tickLabelActive: { color: theme.accent },
+    lightSection: { marginTop: 16 },
+    commandError: { color: '#EF4444', fontSize: 12, marginTop: 4 },
     transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 28, marginTop: 20 },
     ctrlSkipBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     playBtn: { width: 58, height: 58, borderRadius: 18, backgroundColor: theme.accent, alignItems: 'center', justifyContent: 'center', shadowColor: theme.accent, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 10 },
@@ -88,12 +79,12 @@ function makeStyles(theme: ThemeColors, isDark: boolean) {
     sheet: {
       position: 'absolute', left: 0, right: 0,
       backgroundColor: theme.cardAlt,
-      borderTopLeftRadius: 30, borderTopRightRadius: 30,
-      borderTopWidth: 2, borderTopColor: 'rgba(69,220,192,0.75)',
+      borderBottomLeftRadius: 30, borderBottomRightRadius: 30,
+      borderBottomWidth: 2, borderBottomColor: 'rgba(69,220,192,0.75)',
       borderLeftWidth: 1, borderLeftColor: 'rgba(69,220,192,0.28)',
       borderRightWidth: 1, borderRightColor: 'rgba(69,220,192,0.28)',
       zIndex: 20,
-      shadowColor: '#000', shadowOffset: { width: 0, height: -8 }, shadowOpacity: 0.3, shadowRadius: 24, elevation: 28,
+      shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 24, elevation: 28,
     },
     dragZone: { width: '100%', minHeight: 80, justifyContent: 'center' },
     peekStrip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14, gap: 10 },
@@ -173,16 +164,26 @@ export default function ControlScreen() {
   const router = useRouter();
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const [visualHeight, setVisualHeight] = useState<number | null>(null);
   const { isDark, theme } = useTheme();
   const { t } = useI18n();
-  const styles = useMemo(() => makeStyles(theme, isDark), [theme, isDark]);
+  const topInset = Platform.OS === 'android' ? StatusBar.currentHeight ?? 24 : insets.top;
+  const visibleHeight = visualHeight && visualHeight > 0 ? Math.min(height, visualHeight) : height;
+  const stageSize = width < 600
+    ? Math.min(width * 0.7, 220, Math.max(100, visibleHeight * 0.26))
+    : Math.min(width * 0.88, 340);
+  const styles = useMemo(() => makeStyles(theme, isDark, stageSize), [theme, isDark, stageSize]);
   const { batteryIsCharging, batteryLevel, canSendCommands, connectedDevice, disconnectFromBall, isConnected, sendCommandToBall } = useBluetoothSession();
-  const { isPlaying, modeIndex, volume, setIsPlaying, setModeIndex, setVolume } = usePlayerState();
+  const { isPlaying, modeIndex, audioModes, selectMode, volume, lastAudibleVolume, setIsPlaying, setVolume } = usePlayerState();
 
   const [disconnectSending, setDisconnectSending] = useState(false);
   const [sleepSending, setSleepSending] = useState(false);
   const [sleepMode, setSleepMode] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [volumeError, setVolumeError] = useState<string | null>(null);
+  const [displayVolume, setDisplayVolume] = useState(volume);
+  const volumePendingRef = useRef(false);
   const [showCanvas, setShowCanvas] = useState(isFocused);
   const [canvasVersion, setCanvasVersion] = useState(0);
 
@@ -192,14 +193,61 @@ export default function ControlScreen() {
   const batteryChargePulse = useRef(new Animated.Value(0)).current;
 
   const deviceReady = isConnected && Boolean(connectedDevice);
-  const displayBatteryLevel = deviceReady ? batteryLevel ?? 0 : 0;
+  const displayBatteryLevel = deviceReady ? batteryLevel : null;
   const displayBatteryCharging = deviceReady && batteryIsCharging === true;
-  const displayBatteryColor = batteryColor(displayBatteryLevel, theme);
+  const displayBatteryColor = displayBatteryLevel === null ? theme.textMuted : batteryColor(displayBatteryLevel, theme);
   const displayIsPlaying = deviceReady && isPlaying;
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.visualViewport) return;
+    const viewport = window.visualViewport;
+    const updateHeight = () => setVisualHeight(viewport.height);
+    updateHeight();
+    viewport.addEventListener('resize', updateHeight);
+    return () => viewport.removeEventListener('resize', updateHeight);
+  }, []);
+
+  const sendVolume = useLatestValueSender(deviceReady ? connectedDevice?.id ?? null : null, {
+    send: value => sendCommandToBall(`VOL:${value}`),
+    confirm: (value, signal) => getBluetoothSessionSnapshot().deviceStatus
+      ? waitForDeviceStatus(status => status.audioVolume === value, signal)
+      : Promise.resolve(),
+    onSettled: value => {
+      volumePendingRef.current = false;
+      setDisplayVolume(value);
+      setVolume(value);
+      setVolumeError(null);
+    },
+    onError: (error, hasPendingValue) => {
+      if (!hasPendingValue) {
+        volumePendingRef.current = false;
+        const actualVolume = getBluetoothSessionSnapshot().deviceStatus?.audioVolume;
+        if (actualVolume !== undefined) {
+          setDisplayVolume(actualVolume);
+          setVolume(actualVolume);
+        }
+      }
+      setVolumeError(`${t('cmdFailed')}: ${error instanceof Error ? error.message : t('bleNotReady')}`);
+    },
+  });
+
+  useEffect(() => {
+    volumePendingRef.current = false;
+  }, [deviceReady, connectedDevice?.id]);
+
+  useEffect(() => {
+    if (!volumePendingRef.current) setDisplayVolume(volume);
+  }, [volume]);
 
   useEffect(() => {
     if (!isFocused) {
       setShowCanvas(false);
+      return;
+    }
+
+    if (Platform.OS === 'web') {
+      setCanvasVersion(version => version + 1);
+      setShowCanvas(true);
       return;
     }
 
@@ -263,28 +311,25 @@ export default function ControlScreen() {
   }, [canSendCommands, isConnected, sendCommandToBall]);
 
   const selectAudioMode = useCallback((nextModeIndex: number) => {
-    const nextMode = AUDIO_MODES[nextModeIndex] ?? AUDIO_MODES[0];
-
     if (!deviceReady || !canSendCommands) {
       router.replace('/scan' as Href);
       return;
     }
 
-    setModeIndex(nextModeIndex);
-    setIsPlaying(true);
-
-    void (async () => {
-      await sendCommandToBall(nextMode.command);
-      await sendCommandToBall('PLAY');
-    })().catch(() => {});
-  }, [canSendCommands, deviceReady, router, sendCommandToBall, setIsPlaying, setModeIndex]);
+    if (!audioModes[nextModeIndex]) return;
+    void selectMode(nextModeIndex).catch(error => Alert.alert(t('failed'), String(error)));
+  }, [audioModes, canSendCommands, deviceReady, router, selectMode, t]);
 
   const ballRotRef = useRef({ x: 0, y: 0 });
   const panStartRef = useRef({ x: 0, y: 0 });
 
   const navBarHeight = insets.bottom;
   const SAFE_BOTTOM = navBarHeight + 16;
-  const CLOSED_Y = SHEET_HEIGHT - PEEK_HEIGHT - SAFE_BOTTOM;
+  const sheetHeight = Math.max(PEEK_HEIGHT, Math.min(
+    visibleHeight - topInset - 20,
+    Math.max(visibleHeight * 0.61, 480) - CONTROLS_MENU_HEIGHT_OFFSET
+  ));
+  const CLOSED_Y = -sheetHeight + PEEK_HEIGHT;
 
   const sheetY = useRef(new Animated.Value(CLOSED_Y)).current;
   const sheetPositionRef = useRef(CLOSED_Y);
@@ -345,7 +390,7 @@ export default function ControlScreen() {
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(bounceAnim, { toValue: -7, duration: 420, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+        Animated.timing(bounceAnim, { toValue: 7, duration: 420, easing: Easing.out(Easing.quad), useNativeDriver: true }),
         Animated.timing(bounceAnim, { toValue: 0, duration: 340, easing: Easing.out(Easing.bounce), useNativeDriver: true }),
         Animated.delay(2200),
       ])
@@ -368,18 +413,19 @@ export default function ControlScreen() {
         });
       },
       onPanResponderMove: (_, g) => {
-        const next = clamp(dragStartY.current + g.dy, 0, closedYRef.current);
+        const next = clamp(dragStartY.current + g.dy, closedYRef.current, 0);
         sheetPositionRef.current = next;
         sheetY.setValue(next);
       },
       onPanResponderRelease: (_, g) => {
         const cur = sheetPositionRef.current;
-        if (g.vy > 0.4 || g.dy > 40 || cur > closedYRef.current * 0.42) { closeSheet(); }
-        else { openSheet(); }
+        if (g.vy < -0.4 || g.dy < -40) { closeSheet(); }
+        else if (g.vy > 0.4 || g.dy > 40 || cur > closedYRef.current * 0.58) { openSheet(); }
+        else { closeSheet(); }
       },
       onPanResponderTerminate: () => {
-        if (sheetPositionRef.current > closedYRef.current * 0.42) { closeSheet(); }
-        else { openSheet(); }
+        if (sheetPositionRef.current > closedYRef.current * 0.58) { openSheet(); }
+        else { closeSheet(); }
       },
     })
   ).current;
@@ -413,7 +459,7 @@ export default function ControlScreen() {
       return;
     }
 
-    selectAudioMode((modeIndex - 1 + AUDIO_MODES.length) % AUDIO_MODES.length);
+    if (audioModes.length) selectAudioMode((modeIndex - 1 + audioModes.length) % audioModes.length);
   };
 
   const handleSkipForward = () => {
@@ -422,13 +468,17 @@ export default function ControlScreen() {
       return;
     }
 
-    selectAudioMode((modeIndex + 1) % AUDIO_MODES.length);
+    if (audioModes.length) selectAudioMode((modeIndex + 1) % audioModes.length);
   };
 
-  const handleVolumeComplete = (nextVolume: number) => {
+  const handleVolumeChange = (nextVolume: number) => {
+    if (!deviceReady || !canSendCommands) return;
     const roundedVolume = Math.round(nextVolume);
+    volumePendingRef.current = true;
+    setVolumeError(null);
+    setDisplayVolume(roundedVolume);
     setVolume(roundedVolume);
-    sendHardwareCommand(`VOL:${roundedVolume}`);
+    sendVolume(roundedVolume);
   };
 
   const handleSleepModeToggle = async () => {
@@ -464,7 +514,7 @@ export default function ControlScreen() {
   const midGlowColor = isDark ? 'rgba(15,65,70,0.22)' : 'rgba(69,220,192,0.07)';
 
   return (
-    <View style={styles.screen}>
+    <View style={[styles.screen, Platform.OS === 'web' && { maxHeight: visibleHeight }]}>
       <LinearGradient
         colors={[theme.gradStart, theme.gradMid, theme.gradEnd]}
         locations={[0, 0.5, 1]}
@@ -473,10 +523,11 @@ export default function ControlScreen() {
 
       {Platform.OS === 'android' && <View style={{ height: StatusBar.currentHeight ?? 24 }} />}
       <StatusBar barStyle={theme.statusBarStyle} backgroundColor="transparent" translucent />
+      <View style={{ height: PEEK_HEIGHT + (Platform.OS === 'android' ? 0 : topInset) }} />
 
       <View style={styles.ballStage}>
-        <View style={{ position: 'absolute', width: 300, height: 300, borderRadius: 150, backgroundColor: outerGlowColor }} />
-        <View style={{ position: 'absolute', width: 240, height: 240, borderRadius: 120, backgroundColor: midGlowColor }} />
+        <View style={{ position: 'absolute', width: stageSize * 0.88, height: stageSize * 0.88, borderRadius: stageSize, backgroundColor: outerGlowColor }} />
+        <View style={{ position: 'absolute', width: stageSize * 0.7, height: stageSize * 0.7, borderRadius: stageSize, backgroundColor: midGlowColor }} />
         <View {...ballPan.panHandlers} style={styles.canvasWrap}>
           {showCanvas && (
             <Suspense fallback={<ActivityIndicator color={theme.accent} size="large" />}>
@@ -505,12 +556,12 @@ export default function ControlScreen() {
           ]}
         >
           <Ionicons
-            name={displayBatteryCharging ? 'battery-charging-outline' : batteryIconName(displayBatteryLevel)}
+            name={displayBatteryCharging ? 'battery-charging-outline' : batteryIconName(displayBatteryLevel ?? 0)}
             size={15}
             color={displayBatteryColor}
           />
           <Text style={[styles.batteryText, { color: displayBatteryColor }]}>
-            {displayBatteryCharging ? 'Charging' : `${displayBatteryLevel}%`}
+            {displayBatteryCharging ? 'Charging' : displayBatteryLevel === null ? '--' : `${displayBatteryLevel}%`}
           </Text>
         </Animated.View>
       </View>
@@ -521,9 +572,10 @@ export default function ControlScreen() {
         colors={isDark ? ['transparent', 'transparent'] : ['#EAE4FF', '#FFF2FA']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={[styles.content, { paddingBottom: PEEK_HEIGHT + SAFE_BOTTOM + 12 }]}
+        style={styles.content}
       >
 
+        <ScrollView contentContainerStyle={{ paddingBottom: SAFE_BOTTOM + 12 }}>
         <View style={styles.statusRow}>
           <Pressable accessibilityLabel="Spellen" onPress={() => router.push('/play-games' as Href)} style={styles.ctrlSkipBtn}>
             <Ionicons name="game-controller-outline" size={24} color={theme.accent} />
@@ -536,27 +588,19 @@ export default function ControlScreen() {
           </View>
         </View>
 
-        <View style={styles.volHeader}>
-          <Text style={styles.sectionLabel}>{t('volume')}</Text>
-          <Text style={styles.volVal}>{volume}</Text>
-        </View>
-        <FrequencySlider
-          minimumValue={0}
-          maximumValue={100}
-          step={5}
-          value={volume}
-          onValueChange={setVolume}
-          onSlidingComplete={handleVolumeComplete}
+        <LevelControl
+          label={t('volume')}
+          buttonLabel={t(displayVolume === 0 ? 'unmute' : 'mute')}
+          icon={displayVolume === 0 ? 'volume-mute' : 'volume-high'}
+          value={displayVolume}
+          disabled={!deviceReady || !canSendCommands}
+          onToggle={() => handleVolumeChange(displayVolume === 0 ? lastAudibleVolume : 0)}
+          onValueChange={handleVolumeChange}
+          onSlidingComplete={handleVolumeChange}
         />
-        <View style={styles.ticksRow}>
-          {VOLUME_STEPS.map(step => (
-            <View key={step} style={styles.tickItem}>
-              <View style={[styles.tickDot, volume >= step && styles.tickDotActive]} />
-              {step % 20 === 0 && (
-                <Text style={[styles.tickLabel, volume >= step && styles.tickLabelActive]}>{step}</Text>
-              )}
-            </View>
-          ))}
+        {volumeError ? <Text accessibilityRole="alert" style={styles.commandError}>{volumeError}</Text> : null}
+        <View style={styles.lightSection}>
+          <LightControls />
         </View>
 
         <View style={styles.transport}>
@@ -600,6 +644,7 @@ export default function ControlScreen() {
             <Text style={styles.scanBtnText}>{t('scanForBall')}</Text>
           </Pressable>
         )}
+        </ScrollView>
       </LinearGradient>
 
       {sheetOpen && <Pressable style={styles.backdrop} onPress={closeSheet} />}
@@ -607,35 +652,11 @@ export default function ControlScreen() {
       <Animated.View
         style={[
           styles.sheet,
-          { paddingBottom: SAFE_BOTTOM, bottom: navBarHeight, height: SHEET_HEIGHT },
+          { top: topInset, height: sheetHeight },
           { transform: [{ translateY: sheetY }] },
         ]}
       >
-        <View {...sheetDrag.panHandlers} style={styles.dragZone}>
-          <View style={styles.peekStrip}>
-            <Animated.View style={[
-              styles.chevronContainer,
-              { transform: [
-                { translateY: sheetOpen ? 0 : bounceAnim },
-                { rotate: chevronSpin },
-                { scale: chevronScale },
-              ]},
-            ]}>
-              <Ionicons name="chevron-up" size={20} color={theme.accent} />
-            </Animated.View>
-
-            <Pressable onPress={sheetOpen ? closeSheet : openSheet} style={styles.peekCenter}>
-              <View style={styles.handleBar} />
-              <Text style={styles.peekLabel}>{sheetOpen ? t('closeMenu') : t('quickMenu')}</Text>
-            </Pressable>
-
-            <View style={styles.peekDotSlot}>
-              <View style={[styles.peekDot, sheetOpen && styles.peekDotOpen]} />
-            </View>
-          </View>
-        </View>
-
-        <View style={[styles.sheetScroll, styles.sheetContent]}>
+        <ScrollView style={styles.sheetScroll} contentContainerStyle={styles.sheetContent}>
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>{t('controls')}</Text>
             <Text style={styles.sheetSub}>VISIOBALL · Device {suffix}</Text>
@@ -692,6 +713,30 @@ export default function ControlScreen() {
           )}
 
           <Text style={styles.footer}>{t('firmwareFooter')}</Text>
+        </ScrollView>
+
+        <View {...sheetDrag.panHandlers} style={styles.dragZone}>
+          <View style={styles.peekStrip}>
+            <Animated.View style={[
+              styles.chevronContainer,
+              { transform: [
+                { translateY: sheetOpen ? 0 : bounceAnim },
+                { rotate: chevronSpin },
+                { scale: chevronScale },
+              ]},
+            ]}>
+              <Ionicons name="chevron-down" size={20} color={theme.accent} />
+            </Animated.View>
+
+            <Pressable onPress={sheetOpen ? closeSheet : openSheet} style={styles.peekCenter}>
+              <View style={styles.handleBar} />
+              <Text style={styles.peekLabel}>{sheetOpen ? t('closeMenu') : t('quickMenu')}</Text>
+            </Pressable>
+
+            <View style={styles.peekDotSlot}>
+              <View style={[styles.peekDot, sheetOpen && styles.peekDotOpen]} />
+            </View>
+          </View>
         </View>
       </Animated.View>
 

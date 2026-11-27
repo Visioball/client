@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
+    Alert,
     Animated,
     BackHandler,
     FlatList,
@@ -15,7 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { FrequencySlider } from '@/src/components/FrequencySlider';
 import { useI18n } from '@/src/context/I18nContext';
-import { AUDIO_MODES, AudioMode, usePlayerState } from '@/src/context/PlayerContext';
+import { usePlayerState } from '@/src/context/PlayerContext';
 import { ThemeColors, useTheme } from '@/src/context/ThemeContext';
 import { useBluetoothSession } from '@/src/hooks/useBluetoothSession';
 
@@ -147,10 +148,10 @@ export default function SoundPage() {
   const { theme } = useTheme();
   const { t } = useI18n();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-  const { isConnected, canSendCommands, sendCommandToBall } = useBluetoothSession();
+  const { isConnected, canSendCommands, sendCommandToBall, audioCatalogError } = useBluetoothSession();
 
-  const { isPlaying, modeIndex, volume, setIsPlaying, setModeIndex, setVolume } = usePlayerState();
-  const currentMode: AudioMode = AUDIO_MODES[modeIndex] ?? AUDIO_MODES[0];
+  const { isPlaying, modeIndex, audioModes, selectMode, volume, setIsPlaying, setVolume } = usePlayerState();
+  const currentMode = audioModes[modeIndex];
 
   const playScale = useRef(new Animated.Value(1)).current;
   const skipBackScale = useRef(new Animated.Value(1)).current;
@@ -170,21 +171,9 @@ export default function SoundPage() {
   }, [canSendCommands, isConnected, sendCommandToBall]);
 
   const selectAudioMode = useCallback((nextModeIndex: number) => {
-    const nextMode = AUDIO_MODES[nextModeIndex] ?? AUDIO_MODES[0];
-    const canPlayOnBall = isConnected && canSendCommands;
-
-    setModeIndex(nextModeIndex);
-    setIsPlaying(canPlayOnBall);
-
-    if (!canPlayOnBall) {
-      return;
-    }
-
-    void (async () => {
-      await sendCommandToBall(nextMode.command);
-      await sendCommandToBall('PLAY');
-    })().catch(() => {});
-  }, [canSendCommands, isConnected, sendCommandToBall, setIsPlaying, setModeIndex]);
+    if (!isConnected || !canSendCommands || !audioModes[nextModeIndex]) return;
+    void selectMode(nextModeIndex).catch(error => Alert.alert(t('failed'), String(error)));
+  }, [audioModes, canSendCommands, isConnected, selectMode, t]);
 
   const togglePlay = () => {
     if (!isConnected || !canSendCommands) {
@@ -204,11 +193,11 @@ export default function SoundPage() {
   };
 
   const skipNext = () => {
-    selectAudioMode((modeIndex + 1) % AUDIO_MODES.length);
+    if (audioModes.length) selectAudioMode((modeIndex + 1) % audioModes.length);
   };
 
   const skipPrev = () => {
-    selectAudioMode((modeIndex - 1 + AUDIO_MODES.length) % AUDIO_MODES.length);
+    if (audioModes.length) selectAudioMode((modeIndex - 1 + audioModes.length) % audioModes.length);
   };
 
   const handleBack = useCallback(() => {
@@ -258,8 +247,8 @@ export default function SoundPage() {
               <View style={styles.artGlow} />
             </View>
             <View style={styles.trackTexts}>
-              <Text style={styles.trackTitle} numberOfLines={1}>{currentMode.title}</Text>
-              <Text style={styles.trackMeta}>{currentMode.category}</Text>
+              <Text style={styles.trackTitle} numberOfLines={1}>{currentMode?.title ?? t('soundLibrary')}</Text>
+              <Text style={styles.trackMeta}>{currentMode?.category ?? ''}</Text>
             </View>
           </View>
 
@@ -333,7 +322,10 @@ export default function SoundPage() {
 
         <Text style={styles.listLabel}>{t('allTracks')}</Text>
         <FlatList
-          data={AUDIO_MODES}
+          data={audioModes}
+          ListEmptyComponent={<Text accessibilityRole={audioCatalogError ? 'alert' : undefined} style={styles.trackMeta}>
+            {audioCatalogError ?? t(isConnected ? 'loading' : 'connect')}
+          </Text>}
           keyExtractor={item => item.id}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.listContent}

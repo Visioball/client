@@ -10,6 +10,10 @@ import type {
 
 import { BallDevice } from '../types/bluetooth';
 import { STORAGE_KEYS } from '../utils/storage';
+import {
+  BLE_AUDIO_CATALOG_UUID, BLE_BATTERY_UUID, BLE_COMMAND_UUID, BLE_SERVICE_UUID, BLE_STATUS_UUID,
+  AudioMode, decodeAudioCatalog, decodeDeviceStatus, DeviceStatus,
+} from './communicationProtocol';
 
 const SCAN_DURATION_MS = 8000;
 const DISCONNECT_TIMEOUT_MS = 5000;
@@ -18,16 +22,16 @@ const BATTERY_POLL_INTERVAL_MS = 1500;
 const CONFIGURATION_CHUNK_BYTES = 20;
 const CONFIGURATION_TIMEOUT_MS = 5100;
 export const TARGET_BLE_DEVICE_NAME = 'Visioball';
-export const COMMAND_SERVICE_UUID        = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
-export const COMMAND_CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
-export const BATTERY_CHARACTERISTIC_UUID = 'a1b2c3d4-1111-2222-3333-abcdefabcdef';
+export const COMMAND_SERVICE_UUID = BLE_SERVICE_UUID;
+export const COMMAND_CHARACTERISTIC_UUID = BLE_COMMAND_UUID;
+export const BATTERY_CHARACTERISTIC_UUID = BLE_BATTERY_UUID;
 
 const ALLOWED_COMMANDS = new Set([
   'ON', 'OFF', 'SLEEP', 'WAKE', 'PLAY', 'PAUSE', 'NEXT', 'PREV', 'PING', 'PING_STOP',
   'SONG1', 'SONG2', 'SONG3', 'SONG4', 'SONG5',
 ]);
 const ALLOWED_PATTERNS = [
-  /^MODE:[0-6]$/,
+  /^MODE:([0-9]|1[0-9]|2[0-4])$/,
   /^VOL:(100|[0-9]{1,2})$/,
   /^FREQ:\d+(\.\d+)?$/,
 ];
@@ -35,7 +39,7 @@ const ALLOWED_PATTERNS = [
 function validateCommand(command: string): void {
   if (ALLOWED_COMMANDS.has(command)) return;
   if (ALLOWED_PATTERNS.some(p => p.test(command))) return;
-  throw new Error(`Command "${command}" is not permitted. Allowed: MODE:0-6, ON, OFF, SLEEP, WAKE, PLAY, PAUSE, NEXT, PREV, PING, PING_STOP, VOL:<0-100>, FREQ:<hz>`);
+  throw new Error(`Command "${command}" is not permitted. Allowed: MODE:0-24, ON, OFF, SLEEP, WAKE, PLAY, PAUSE, NEXT, PREV, PING, PING_STOP, VOL:<0-100>, FREQ:<hz>`);
 }
 type BleRuntime = typeof import('react-native-ble-plx');
 export type BluetoothSessionSnapshot = {
@@ -44,6 +48,10 @@ export type BluetoothSessionSnapshot = {
   connectedDevice: BallDevice | null;
   isConnected: boolean;
   canSendCommands: boolean;
+  deviceStatus: DeviceStatus | null;
+  deviceStatusError: string | null;
+  audioModes: AudioMode[];
+  audioCatalogError: string | null;
 };
 
 type ScanCandidate = {
@@ -58,6 +66,7 @@ type WebBluetoothCharacteristic = {
   writeValueWithResponse?: (value: BufferSource) => Promise<void>;
   writeValue?: (value: BufferSource) => Promise<void>;
   addEventListener(type: 'characteristicvaluechanged', listener: (event: Event) => void): void;
+  removeEventListener(type: 'characteristicvaluechanged', listener: (event: Event) => void): void;
 };
 
 type WebBluetoothDevice = {
@@ -83,18 +92,22 @@ type WebBluetoothApi = {
 let bleRuntime: BleRuntime | null = null;
 let bleManager: BleManagerType | null = null;
 let connectedDevice: Device | null = null;
+let nativeCommandCharacteristic: Characteristic | null = null;
 let webDevice: WebBluetoothDevice | null = null;
 let webConnectedDevice: BallDevice | null = null;
 let webCommandCharacteristic: WebBluetoothCharacteristic | null = null;
-let webBatteryCharacteristic: WebBluetoothCharacteristic | null = null;
+let webStatusCharacteristic: WebBluetoothCharacteristic | null = null;
+let webStatusListener: ((event: Event) => void) | null = null;
 let webDisconnectListenerDevice: WebBluetoothDevice | null = null;
 let lastKnownDeviceId: string | null = null;
 let lastDisconnectAt = 0;
 let connectionGeneration = 0;
 let commandWriteQueue: Promise<void> = Promise.resolve();
+let audioSelectionQueue: Promise<void> = Promise.resolve();
 const verifiedDeviceIds = new Set<string>();
 let disconnectSubscription: Subscription | null = null;
 let batterySubscription: Subscription | null = null;
+let statusSubscription: Subscription | null = null;
 let batteryPollInterval: ReturnType<typeof setInterval> | null = null;
 const sessionListeners = new Set<() => void>();
 let sessionSnapshot: BluetoothSessionSnapshot = {
@@ -103,10 +116,33 @@ let sessionSnapshot: BluetoothSessionSnapshot = {
   connectedDevice: null,
   isConnected: false,
   canSendCommands: Boolean(COMMAND_SERVICE_UUID && COMMAND_CHARACTERISTIC_UUID),
+  deviceStatus: null,
+  deviceStatusError: null,
+  audioModes: [],
+  audioCatalogError: null,
 };
+
+function applyAudioCatalog(bytes: Uint8Array, generation: number) {
+  if (generation !== connectionGeneration) return;
+  try {
+    sessionSnapshot = { ...sessionSnapshot, audioModes: decodeAudioCatalog(bytes), audioCatalogError: null };
+    emitSessionChange();
+  } catch (error) {
+    failAudioCatalog(error, generation);
+  }
+}
+
+function failAudioCatalog(error: unknown, generation: number) {
+  if (generation !== connectionGeneration) return;
+  const message = error instanceof Error ? error.message : 'Audio catalog unavailable.';
+  console.warn('[BLE] Audio catalog:', message);
+  sessionSnapshot = { ...sessionSnapshot, audioModes: [], audioCatalogError: message };
+  emitSessionChange();
+}
 
 function updateSessionSnapshot() {
   sessionSnapshot = {
+    ...sessionSnapshot,
     batteryIsCharging: sessionSnapshot.batteryIsCharging,
     batteryLevel: sessionSnapshot.batteryLevel,
     connectedDevice: connectedDevice ? toBallDevice(connectedDevice) : webConnectedDevice,
@@ -117,6 +153,31 @@ function updateSessionSnapshot() {
 
 function emitSessionChange() {
   sessionListeners.forEach((listener) => listener());
+}
+
+function applyDeviceStatus(bytes: Uint8Array, generation: number) {
+  if (generation !== connectionGeneration) return;
+  try {
+    const status = decodeDeviceStatus(bytes);
+    sessionSnapshot = {
+      ...sessionSnapshot,
+      deviceStatus: status,
+      deviceStatusError: null,
+      batteryLevel: status.batteryLevel,
+      batteryIsCharging: status.batteryIsCharging,
+    };
+    emitSessionChange();
+  } catch (error) {
+    failDeviceStatus(error, generation);
+  }
+}
+
+function failDeviceStatus(error: unknown, generation: number) {
+  if (generation !== connectionGeneration) return;
+  const message = error instanceof Error ? error.message : 'Device status unavailable.';
+  console.warn('[BLE] Device status:', message);
+  sessionSnapshot = { ...sessionSnapshot, deviceStatus: null, deviceStatusError: message };
+  emitSessionChange();
 }
 
 function clearDisconnectSubscription() {
@@ -155,6 +216,7 @@ function setBatteryInfo(nextBatteryInfo: { batteryIsCharging?: boolean | null; b
 function setConnectedDevice(nextDevice: Device | null) {
   connectionGeneration += 1;
   connectedDevice = nextDevice;
+  nativeCommandCharacteristic = null;
 
   if (nextDevice && hasExactTargetName(nextDevice)) {
     lastKnownDeviceId = nextDevice.id;
@@ -165,6 +227,10 @@ function setConnectedDevice(nextDevice: Device | null) {
 
   clearDisconnectSubscription();
   clearBatterySubscription();
+  statusSubscription?.remove();
+  statusSubscription = null;
+  sessionSnapshot = { ...sessionSnapshot, deviceStatus: null, deviceStatusError: null,
+    audioModes: [], audioCatalogError: null };
 
   if (!nextDevice) {
     sessionSnapshot = {
@@ -180,18 +246,6 @@ function setConnectedDevice(nextDevice: Device | null) {
     });
   }
 
-  emitSessionChange();
-}
-
-function refreshConnectedDevice(nextDevice: Device) {
-  connectedDevice = nextDevice;
-
-  if (hasExactTargetName(nextDevice)) {
-    lastKnownDeviceId = nextDevice.id;
-    void AsyncStorage.setItem(STORAGE_KEYS.LAST_DEVICE_ID, nextDevice.id);
-  }
-
-  updateSessionSnapshot();
   emitSessionChange();
 }
 
@@ -373,9 +427,15 @@ function applyWebBatteryValue(value: DataView | null): void {
 
 function handleWebDisconnect(): void {
   connectionGeneration += 1;
+  if (webStatusCharacteristic && webStatusListener) {
+    webStatusCharacteristic.removeEventListener('characteristicvaluechanged', webStatusListener);
+  }
+  webStatusCharacteristic = null;
+  webStatusListener = null;
   webConnectedDevice = null;
   webCommandCharacteristic = null;
-  webBatteryCharacteristic = null;
+  sessionSnapshot = { ...sessionSnapshot, deviceStatus: null, deviceStatusError: null,
+    audioModes: [], audioCatalogError: null };
   setBatteryInfo({ batteryIsCharging: null, batteryLevel: null });
   updateSessionSnapshot();
   emitSessionChange();
@@ -393,12 +453,15 @@ async function connectToWebBall(device: BallDevice): Promise<boolean> {
   const service = await server.getPrimaryService(COMMAND_SERVICE_UUID);
   webCommandCharacteristic = await service.getCharacteristic(COMMAND_CHARACTERISTIC_UUID);
   connectionGeneration += 1;
+  const generation = connectionGeneration;
   webConnectedDevice = {
     id: selectedDevice.id,
     name: selectedDevice.name ?? TARGET_BLE_DEVICE_NAME,
     localName: selectedDevice.name,
     rssi: null,
   };
+  updateSessionSnapshot();
+  emitSessionChange();
 
   if (webDisconnectListenerDevice !== selectedDevice) {
     selectedDevice.addEventListener('gattserverdisconnected', handleWebDisconnect);
@@ -406,26 +469,59 @@ async function connectToWebBall(device: BallDevice): Promise<boolean> {
   }
 
   try {
-    webBatteryCharacteristic = await service.getCharacteristic(BATTERY_CHARACTERISTIC_UUID);
-    if (webBatteryCharacteristic.value) applyWebBatteryValue(webBatteryCharacteristic.value);
+    const batteryCharacteristic = await service.getCharacteristic(BATTERY_CHARACTERISTIC_UUID);
+    if (generation !== connectionGeneration) return false;
+    if (batteryCharacteristic.value) applyWebBatteryValue(batteryCharacteristic.value);
     try {
-      applyWebBatteryValue(await webBatteryCharacteristic.readValue());
+      const value = await batteryCharacteristic.readValue();
+      if (generation === connectionGeneration) applyWebBatteryValue(value);
     } catch {
       // Some firmware versions expose battery notifications without reads.
     }
     try {
-      await webBatteryCharacteristic.startNotifications();
-      webBatteryCharacteristic.addEventListener('characteristicvaluechanged', (event) => {
+      await batteryCharacteristic.startNotifications();
+      batteryCharacteristic.addEventListener('characteristicvaluechanged', (event) => {
         const characteristic = event.target as WebBluetoothCharacteristic | null;
-        applyWebBatteryValue(characteristic?.value ?? null);
+        if (generation === connectionGeneration) applyWebBatteryValue(characteristic?.value ?? null);
       });
     } catch {
       // Battery reporting is optional for command control.
     }
   } catch {
-    webBatteryCharacteristic = null;
+    // Battery reporting is optional for command control.
   }
 
+  if (generation !== connectionGeneration) return false;
+  try {
+    const characteristic = await service.getCharacteristic(BLE_STATUS_UUID);
+    if (generation !== connectionGeneration) return false;
+    webStatusCharacteristic = characteristic;
+    let notificationCount = 0;
+    webStatusListener = (event) => {
+      notificationCount += 1;
+      const value = (event.target as WebBluetoothCharacteristic | null)?.value;
+      if (value) applyDeviceStatus(new Uint8Array(value.buffer, value.byteOffset, value.byteLength), generation);
+    };
+    characteristic.addEventListener('characteristicvaluechanged', webStatusListener);
+    await characteristic.startNotifications();
+    const countBeforeRead = notificationCount;
+    const value = await characteristic.readValue();
+    if (countBeforeRead === notificationCount) {
+      applyDeviceStatus(new Uint8Array(value.buffer, value.byteOffset, value.byteLength), generation);
+    }
+  } catch (error) {
+    failDeviceStatus(error, generation);
+  }
+
+  if (generation !== connectionGeneration) return false;
+  try {
+    const characteristic = await service.getCharacteristic(BLE_AUDIO_CATALOG_UUID);
+    const value = await characteristic.readValue();
+    applyAudioCatalog(new Uint8Array(value.buffer, value.byteOffset, value.byteLength), generation);
+  } catch (error) {
+    failAudioCatalog(error, generation);
+  }
+  if (generation !== connectionGeneration) return false;
   updateSessionSnapshot();
   emitSessionChange();
   return true;
@@ -650,6 +746,50 @@ async function startBatteryMonitor(device: Device): Promise<void> {
   }
 }
 
+async function startDeviceStatusMonitor(device: Device, generation: number): Promise<void> {
+  try {
+    const target = await resolveCharacteristicByUuid(device, BLE_STATUS_UUID);
+    if (generation !== connectionGeneration) return;
+    if (!target || !target.characteristic.isReadable || !target.characteristic.isNotifiable) {
+      throw new Error('Device status is unavailable; update the ball firmware.');
+    }
+    let notificationCount = 0;
+    statusSubscription = target.refreshedDevice.monitorCharacteristicForService(
+      target.service.uuid, target.characteristic.uuid, (error, characteristic) => {
+        if (error) {
+          failDeviceStatus(error, generation);
+          return;
+        }
+        notificationCount += 1;
+        if (characteristic?.value) applyDeviceStatus(base64ToBytes(characteristic.value), generation);
+      }
+    );
+    const countBeforeRead = notificationCount;
+    const initial = await target.characteristic.read();
+    if (countBeforeRead === notificationCount) {
+      if (!initial.value) throw new Error('Device status read returned no data.');
+      applyDeviceStatus(base64ToBytes(initial.value), generation);
+    }
+  } catch (error) {
+    failDeviceStatus(error, generation);
+  }
+}
+
+async function readAudioCatalog(device: Device, generation: number): Promise<void> {
+  try {
+    const target = await resolveCharacteristicByUuid(device, BLE_AUDIO_CATALOG_UUID);
+    if (generation !== connectionGeneration) return;
+    if (!target?.characteristic.isReadable) {
+      throw new Error('Audio catalog unavailable; update the ball firmware.');
+    }
+    const value = await target.characteristic.read();
+    if (!value.value) throw new Error('Empty Visioball audio catalog.');
+    applyAudioCatalog(base64ToBytes(value.value), generation);
+  } catch (error) {
+    failAudioCatalog(error, generation);
+  }
+}
+
 export function getBluetoothSessionSnapshot(): BluetoothSessionSnapshot {
   return sessionSnapshot;
 }
@@ -659,6 +799,38 @@ export function subscribeToBluetoothSession(listener: () => void): () => void {
   return () => {
     sessionListeners.delete(listener);
   };
+}
+
+export function waitForDeviceStatus(
+  predicate: (status: DeviceStatus) => boolean, signal?: AbortSignal, timeoutMs = 3000
+): Promise<void> {
+  const generation = connectionGeneration;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => finish(new Error('The ball did not confirm the requested status.')), timeoutMs);
+    const unsubscribe = subscribeToBluetoothSession(check);
+    function finish(error?: Error) {
+      clearTimeout(timeout);
+      unsubscribe();
+      signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else resolve();
+    }
+    function abort() {
+      finish(new Error('Status confirmation cancelled.'));
+    }
+    function check() {
+      if (generation !== connectionGeneration) {
+        finish(new Error('The ball connection changed.'));
+      } else if (sessionSnapshot.deviceStatusError) {
+        finish(new Error(sessionSnapshot.deviceStatusError));
+      } else if (sessionSnapshot.deviceStatus && predicate(sessionSnapshot.deviceStatus)) {
+        finish();
+      }
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    else check();
+  });
 }
 
 async function requestBluetoothPermissions(): Promise<void> {
@@ -792,7 +964,7 @@ export async function stopScanning(): Promise<void> {
   }
 }
 
-export async function scanForVisioballs(): Promise<BallDevice[]> {
+export async function scanForVisioballs(onDevicesFound?: (devices: BallDevice[]) => void): Promise<BallDevice[]> {
   if (Platform.OS === 'web') {
     webDevice = await getWebBluetooth().requestDevice({
       filters: [{ name: TARGET_BLE_DEVICE_NAME }],
@@ -829,6 +1001,16 @@ export async function scanForVisioballs(): Promise<BallDevice[]> {
   return new Promise<BallDevice[]>((resolve, reject) => {
     let settled = false;
 
+    const visibleCandidates = () => {
+      const rankedCandidates = [...candidates.values()];
+      const highestRank = rankedCandidates.reduce(
+        (bestRank, candidate) => Math.max(bestRank, candidate.rank), 0
+      );
+      return sortBySignalStrength(rankedCandidates
+        .filter((candidate) => candidate.rank === highestRank)
+        .map((candidate) => candidate.device));
+    };
+
     const finish = async (error?: unknown) => {
       if (settled) {
         return;
@@ -843,14 +1025,7 @@ export async function scanForVisioballs(): Promise<BallDevice[]> {
         return;
       }
 
-      const rankedCandidates = [...candidates.values()];
-      const highestRank = rankedCandidates.reduce(
-        (bestRank, candidate) => Math.max(bestRank, candidate.rank),
-        0
-      );
-      const visibleDevices = rankedCandidates
-        .filter((candidate) => candidate.rank === highestRank)
-        .map((candidate) => candidate.device);
+      const visibleDevices = visibleCandidates();
 
       if (
         visibleDevices.length === 0 &&
@@ -861,7 +1036,7 @@ export async function scanForVisioballs(): Promise<BallDevice[]> {
         return;
       }
 
-      resolve(sortBySignalStrength(visibleDevices));
+      resolve(visibleDevices);
     };
 
     const timeoutId = setTimeout(() => {
@@ -895,6 +1070,7 @@ export async function scanForVisioballs(): Promise<BallDevice[]> {
             device: toBallDevice(scannedDevice),
             rank,
           });
+          onDevicesFound?.(visibleCandidates());
         }
       )
       .catch((error) => {
@@ -943,7 +1119,7 @@ export async function connectToBall(device: BallDevice): Promise<boolean> {
     nextConnectedDevice = await connectFresh(device.id);
   }
 
-  const { refreshedDevice } = await resolveCommandTarget(nextConnectedDevice);
+  const { refreshedDevice, characteristic } = await resolveCommandTarget(nextConnectedDevice);
 
   if (!hasExactTargetName(refreshedDevice) && device.name !== TARGET_BLE_DEVICE_NAME) {
     throw new Error(
@@ -954,7 +1130,10 @@ export async function connectToBall(device: BallDevice): Promise<boolean> {
   verifiedDeviceIds.add(refreshedDevice.id);
   lastKnownDeviceId = refreshedDevice.id;
   setConnectedDevice(refreshedDevice);
+  nativeCommandCharacteristic = characteristic;
   void startBatteryMonitor(refreshedDevice).catch(() => {});
+  void startDeviceStatusMonitor(refreshedDevice, connectionGeneration);
+  void readAudioCatalog(refreshedDevice, connectionGeneration);
   return true;
 }
 
@@ -987,6 +1166,20 @@ export async function clearRememberedBallDevice(): Promise<void> {
 export async function sendCommandToBall(command: string): Promise<void> {
   validateCommand(command);
   await writeCommandToBall(command);
+}
+
+export function selectBallAudioMode(modeIndex: number): Promise<void> {
+  const generation = connectionGeneration;
+  const selection = audioSelectionQueue.then(async () => {
+    if (generation !== connectionGeneration) throw new Error('The ball connection changed.');
+    const mode = sessionSnapshot.audioModes.find(candidate => candidate.index === modeIndex);
+    if (!mode) throw new Error('This audio mode is not available on the connected ball.');
+    if (sessionSnapshot.deviceStatus?.audioModeIndex === modeIndex) return;
+    await sendCommandToBall(mode.command);
+    await waitForDeviceStatus(status => status.audioModeIndex === modeIndex, undefined, 15000);
+  });
+  audioSelectionQueue = selection.catch(() => {});
+  return selection;
 }
 
 export async function sendLightConfiguration(color: { r: number; g: number; b: number }, intensity: number): Promise<void> {
@@ -1050,10 +1243,9 @@ async function writeCommand(command: string, generation: number, isConfiguration
     return;
   }
 
-  await requestBluetoothPermissions();
-  await ensureBluetoothReady();
-
-  if (!connectedDevice) {
+  const refreshedDevice = connectedDevice;
+  const characteristic = nativeCommandCharacteristic;
+  if (!refreshedDevice || !characteristic) {
     throw new Error('No ball is connected.');
   }
 
@@ -1063,9 +1255,7 @@ async function writeCommand(command: string, generation: number, isConfiguration
     );
   }
 
-  const { characteristic, refreshedDevice } = await resolveCommandTarget(connectedDevice);
   ensureSameConnection();
-  refreshConnectedDevice(refreshedDevice);
   if (isConfiguration) {
     if (!characteristic.isWritableWithResponse && characteristic.isWritableWithoutResponse) {
       throw new Error('The ball does not support reliable configuration writes.');

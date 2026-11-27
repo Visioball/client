@@ -16,11 +16,12 @@ A React Native mobile application for connecting to and controlling a BLE-enable
 - **Radar screen** - animated BLE search visualization with pulse rings while scanning
 - **Sound & music player** - track list with volume control, frequency slider, and playback UI
 - **Saved training routine** - save speed, interval, motor mode, and light mode locally on the phone
-- **Light controls** - on the landing screen, open Device Settings to turn
-  the connected ball's light on/off or set its brightness. The slider is a
-  requested value, not a readback of the ball's current setting. Brightness
-  is sent when released and does not turn the light on; the ball also turns
-  it off on BLE disconnect.
+- **Light controls** - on the main control screen, toggle the connected
+  ball's light and adjust brightness. Light and audio status are read from
+  the ball using the versioned BLE status protocol; this requires updated
+  firmware. Brightness is sent when released and does not turn the light on.
+  The ball also turns it off on BLE disconnect.
+- **Audio mute** - mute or restore the previous volume without pausing audio.
 - **Light & dark theme** - full theme system with a deep teal dark mode and a mint light mode, applies across the app
 - **5 languages** - English, Dutch, French, German, Bulgarian (switch in Settings)
 - **Settings** - theme toggle, language picker, links to Privacy Policy, Terms of Service, and Firmware History
@@ -127,19 +128,46 @@ npm run web
 
 Open **Spellen** from the connection screen or the controller's game icon.
 Games are loaded from `GET /games` on the Visioball Go server, not from a
-local hardcoded list. The server currently contains these two presets:
+local hardcoded list. Starting a game returns to the main control screen after
+ball confirms the selected audio file has loaded.
 
-- **Rood - Music Box**: RGB `(255, 0, 0)`, `MODE:0`.
-- **Groen - WAV**: RGB `(0, 255, 0)`, `MODE:5`.
+Games use an `audioType` ID derived from a catalog name: lowercase with spaces
+and underscores replaced by hyphens. The current files expose `musicbox`,
+`piano`, `xylophone`, `fireball`, `hedwigs-theme` and `synth`. Update server
+presets that use the old `music-box`, `wav` or `mozzi` IDs; unavailable IDs
+produce an explicit error and do not silently select a different track.
+Mode indices are resolved from the connected ball, never hardcoded.
 
-Both start with volume 20 and LED intensity 64. Z-axis rotation subsequently
-adjusts LED intensity. The mode indices assume the firmware has the five
-SoundFonts configured in `PlayerContext`; WAV also requires `/track.wav` on
-the ball. BLE delivery is verified by the transport, not by an audio playback
-acknowledgment from the firmware.
+### Audio BLE protocol
+
+The sound library reads the ball's LittleFS metadata, not local app assets.
+The sound page, landing page, controller and games all use this same catalog.
+No audio is downloaded to the phone.
+
+- Service: `4fafc201-1fb5-459e-8fcc-c5c9c331914b`.
+- Read audio catalog: `a1b2c3d4-1111-2222-3333-abcdefabcdf1`.
+  The complete JSON value is at most 512 bytes (GATT long read); schema:
+  `{"version":1,"modes":[{"index":0,"name":"Musicbox","type":"sf2"}]}`.
+  Types are `sf2`, `wav`, `synth`. Names currently use ASCII letters, digits,
+  spaces, underscores and hyphens. Read again on every connection.
+- Command: `beb5483e-36e1-4688-b7f5-ea07361b26a8`.
+  Write `MODE:<index>` using a catalog index (0-24). File selection does not
+  unmute the ball. The app waits for confirmation, then sends `PLAY`.
+- Read/notify status: `a1b2c3d4-1111-2222-3333-abcdefabcdf0`.
+  Version 2 bytes: `[2, flags, lightIntensity, audioVolume, batteryPercent,
+  audioModeIndex]`. Flags retain the v1 meanings. `255` in byte 5 means no
+  active/loaded audio selection. Failed file loads are logged on the ball;
+  the app times out after 15 seconds rather than showing success.
+  Version 1 status remains readable but cannot confirm audio selection.
+
+Missing/invalid catalogs show an error instead of a hardcoded list. After
+updating the N32R16 firmware, upload the five audio files with PlatformIO's
+`uploadfs` task and reconnect the app. The complete files require the N32R16's
+larger filesystem and PSRAM; the XIAO cannot hold this full collection.
 
 The server address can be changed on the games screen. Web defaults to the
-browser's hostname on port 8082; native defaults to localhost. Set
+the current origin on HTTPS or the browser's hostname on port 8082 on HTTP;
+native defaults to localhost. Set
 `EXPO_PUBLIC_GAME_API_URL` before building to provide a different default.
 On a phone, use the PC's LAN/hotspot IP, never localhost.
 
@@ -166,8 +194,13 @@ Native Bluetooth requires a development build.
 
 The app communicates with an ESP32 over BLE using a UART-style service:
 
-- **Device name:** `VisioBal`
+- **Device name:** `Visioball`
 - **Characteristics:** separate RX (write) and TX (notify)
+
+On native devices, scan results appear as they are found; select the desired
+ball to connect. On web, select it in the browser's Bluetooth picker. The app
+opens the control screen immediately after connecting. Browser and operating
+system Bluetooth permission prompts still apply.
 
 ### Android permissions
 

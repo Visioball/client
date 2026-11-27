@@ -24,10 +24,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { FrequencySlider } from '@/src/components/FrequencySlider';
 import { BackgroundDust, TexturedVisioball } from '@/src/components/VisioballModel';
 import { useI18n } from '@/src/context/I18nContext';
-import { AUDIO_MODES, usePlayerState } from '@/src/context/PlayerContext';
+import { usePlayerState } from '@/src/context/PlayerContext';
 import { ThemeColors, useTheme } from '@/src/context/ThemeContext';
 import { useBluetoothSession } from '@/src/hooks/useBluetoothSession';
-import { setBallLightEnabled, setBallLightIntensity } from '@/src/services/bluetoothService';
 import { loadDevicePreset, saveDevicePreset } from '@/src/services/devicePresetStorage';
 import { configureThreeNativeRenderer } from '@/src/utils/configureThreeNativeRenderer';
 
@@ -176,14 +175,6 @@ function makeStyles(theme: ThemeColors) {
     },
     routineSaveText: { color: theme.accent, fontSize: 14, fontWeight: '800' },
     routineStatus: { color: theme.textMuted, fontSize: 11, fontWeight: '600', textAlign: 'center', marginTop: 9 },
-    lightButtonRow: { flexDirection: 'row', gap: 12, marginBottom: 12 },
-    lightButton: {
-      flex: 1, backgroundColor: theme.card, borderRadius: 14, padding: 12,
-      borderWidth: 1, borderColor: theme.border, alignItems: 'center',
-    },
-    lightButtonText: { color: theme.text, fontSize: 14, fontWeight: '700' },
-    lightHint: { color: theme.textMuted, fontSize: 11, marginBottom: 10 },
-    disabled: { opacity: 0.45 },
     pressed: { opacity: 0.75, transform: [{ scale: 0.97 }] },
   });
 }
@@ -195,8 +186,8 @@ export default function LandingPage() {
   const { t } = useI18n();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const { isConnected, canSendCommands, sendCommandToBall } = useBluetoothSession();
-  const { isPlaying, modeIndex, setIsPlaying, setModeIndex } = usePlayerState();
-  const currentMode = AUDIO_MODES[modeIndex] ?? AUDIO_MODES[0];
+  const { isPlaying, modeIndex, audioModes, selectMode, setIsPlaying } = usePlayerState();
+  const currentMode = audioModes[modeIndex];
 
   const [showOptions, setShowOptions] = useState(false);
   const [speed, setSpeed] = useState(12);
@@ -205,10 +196,6 @@ export default function LandingPage() {
   const [lightMode, setLightMode] = useState<LightMode>('Constant');
   const [hasSavedRoutine, setHasSavedRoutine] = useState(false);
   const [volume, setVolume] = useState(5);
-  const [lightBrightness, setLightBrightness] = useState(16);
-  const [lightSending, setLightSending] = useState(false);
-  const lastLightBrightness = useRef(16);
-  const lightSendingRef = useRef(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -256,21 +243,9 @@ export default function LandingPage() {
   }, [canSendCommands, isConnected, sendCommandToBall]);
 
   const selectAudioMode = useCallback((nextModeIndex: number) => {
-    const nextMode = AUDIO_MODES[nextModeIndex] ?? AUDIO_MODES[0];
-    const canPlayOnBall = isConnected && canSendCommands;
-
-    setModeIndex(nextModeIndex);
-    setIsPlaying(canPlayOnBall);
-
-    if (!canPlayOnBall) {
-      return;
-    }
-
-    void (async () => {
-      await sendCommandToBall(nextMode.command);
-      await sendCommandToBall('PLAY');
-    })().catch(() => {});
-  }, [canSendCommands, isConnected, sendCommandToBall, setIsPlaying, setModeIndex]);
+    if (!isConnected || !canSendCommands || !audioModes[nextModeIndex]) return;
+    void selectMode(nextModeIndex).catch(error => Alert.alert(t('failed'), String(error)));
+  }, [audioModes, canSendCommands, isConnected, selectMode, t]);
 
   const togglePlay = () => {
     if (!isConnected || !canSendCommands) {
@@ -284,41 +259,17 @@ export default function LandingPage() {
   };
 
   const skipNext = () => {
-    selectAudioMode((modeIndex + 1) % AUDIO_MODES.length);
+    if (audioModes.length) selectAudioMode((modeIndex + 1) % audioModes.length);
   };
 
   const skipPrev = () => {
-    selectAudioMode((modeIndex - 1 + AUDIO_MODES.length) % AUDIO_MODES.length);
+    if (audioModes.length) selectAudioMode((modeIndex - 1 + audioModes.length) % audioModes.length);
   };
 
   const handleVolumeComplete = (nextVolume: number) => {
     const roundedVolume = Math.round(nextVolume);
     setVolume(roundedVolume);
     sendHardwareCommand(`VOL:${roundedVolume}`);
-  };
-
-  const sendLightUpdate = async (send: () => Promise<void>, onSuccess?: () => void) => {
-    if (!isConnected || !canSendCommands || lightSendingRef.current) return;
-    lightSendingRef.current = true;
-    setLightSending(true);
-    try {
-      await send();
-      onSuccess?.();
-    } catch (error) {
-      setLightBrightness(lastLightBrightness.current);
-      Alert.alert(t('cmdFailed'), error instanceof Error ? error.message : t('bleNotReady'));
-    } finally {
-      lightSendingRef.current = false;
-      setLightSending(false);
-    }
-  };
-
-  const handleLightBrightnessComplete = (value: number) => {
-    const percent = Math.round(value);
-    void sendLightUpdate(
-      () => setBallLightIntensity(Math.round(percent * 255 / 100)),
-      () => { lastLightBrightness.current = percent; }
-    );
   };
 
   const ballPan = useRef(PanResponder.create({
@@ -421,8 +372,8 @@ export default function LandingPage() {
                   <Ionicons name="musical-notes" size={20} color={theme.accent} />
                 </View>
                 <View style={styles.trackInfo}>
-                  <Text style={styles.trackTitle} numberOfLines={1}>{currentMode.title}</Text>
-                  <Text style={styles.trackMeta}>{currentMode.category}</Text>
+                  <Text style={styles.trackTitle} numberOfLines={1}>{currentMode?.title ?? t('soundLibrary')}</Text>
+                  <Text style={styles.trackMeta}>{currentMode?.category ?? ''}</Text>
                 </View>
                 {displayIsPlaying && (
                   <View style={styles.playingBadge}>
@@ -536,41 +487,6 @@ export default function LandingPage() {
             </View>
 
             <ScrollView keyboardShouldPersistTaps="handled">
-            <Text style={styles.segLabel}>{t('lightControls')}</Text>
-            <View style={styles.lightButtonRow}>
-              <Pressable
-                accessibilityRole="button"
-                disabled={!isConnected || !canSendCommands || lightSending}
-                onPress={() => void sendLightUpdate(() => setBallLightEnabled(true))}
-                style={({ pressed }) => [styles.lightButton, (!isConnected || !canSendCommands || lightSending) && styles.disabled, pressed && styles.pressed]}
-              >
-                <Text style={styles.lightButtonText}>{t('lightOn')}</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                disabled={!isConnected || !canSendCommands || lightSending}
-                onPress={() => void sendLightUpdate(() => setBallLightEnabled(false))}
-                style={({ pressed }) => [styles.lightButton, (!isConnected || !canSendCommands || lightSending) && styles.disabled, pressed && styles.pressed]}
-              >
-                <Text style={styles.lightButtonText}>{t('lightOff')}</Text>
-              </Pressable>
-            </View>
-            <View style={styles.volumeHeader}>
-              <Text style={styles.segLabel}>{t('lightBrightness')}</Text>
-              <Text style={styles.volumeValue}>{lightBrightness}%</Text>
-            </View>
-            <FrequencySlider
-              value={lightBrightness}
-              minimumValue={0}
-              maximumValue={100}
-              step={1}
-              disabled={!isConnected || !canSendCommands || lightSending}
-              onValueChange={setLightBrightness}
-              onSlidingComplete={handleLightBrightnessComplete}
-            />
-            <Text style={styles.lightHint}>{t('lightBrightnessHint')}</Text>
-            {!isConnected || !canSendCommands ? <Text style={styles.lightHint}>{t('connectFirst')}</Text> : null}
-
             <View style={styles.stepperRow}>
               {([
                 { key: 'speed', val: speed, set: setSpeed },

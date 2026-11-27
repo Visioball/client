@@ -1,21 +1,17 @@
-import { createContext, Dispatch, ReactNode, SetStateAction, useContext, useState } from 'react';
+import { createContext, Dispatch, ReactNode, SetStateAction, useCallback, useContext, useEffect, useState } from 'react';
 
-export const AUDIO_MODES = [
-  { id: 'music-box', title: '000_010 Music Box', category: 'SoundFont', command: 'MODE:0' },
-  { id: 'bowed-glass', title: '000_092 Bowed Glass', category: 'SoundFont', command: 'MODE:1' },
-  { id: 'metal-pad', title: '000_093 Metal Pad', category: 'SoundFont', command: 'MODE:2' },
-  { id: 'rain', title: '001_122 Rain', category: 'SoundFont', command: 'MODE:3' },
-  { id: 'bubble', title: '005_122 Bubble', category: 'SoundFont', command: 'MODE:4' },
-  { id: 'wav', title: 'WAV', category: 'DSP mode', command: 'MODE:5' },
-  { id: 'mozzi', title: 'Mozzi', category: 'Synth mode', command: 'MODE:6' },
-] as const;
+import { useBluetoothSession } from '../hooks/useBluetoothSession';
 
-export type AudioMode = typeof AUDIO_MODES[number];
+import { selectBallAudioMode, sendCommandToBall } from '../services/bluetoothService';
+import type { AudioMode } from '../services/communicationProtocol';
 
 type PlayerStateType = {
   isPlaying: boolean;
   modeIndex: number;
+  audioModes: AudioMode[];
+  selectMode: (index: number) => Promise<void>;
   volume: number;
+  lastAudibleVolume: number;
   setIsPlaying: Dispatch<SetStateAction<boolean>>;
   setModeIndex: Dispatch<SetStateAction<number>>;
   setVolume: Dispatch<SetStateAction<number>>;
@@ -23,8 +19,11 @@ type PlayerStateType = {
 
 const PlayerStateContext = createContext<PlayerStateType>({
   isPlaying: false,
-  modeIndex: 0,
+  modeIndex: -1,
+  audioModes: [],
+  selectMode: async () => { throw new Error('Player provider unavailable.'); },
   volume: 5,
+  lastAudibleVolume: 5,
   setIsPlaying: () => {},
   setModeIndex: () => {},
   setVolume: () => {},
@@ -32,11 +31,39 @@ const PlayerStateContext = createContext<PlayerStateType>({
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [modeIndex, setModeIndex] = useState(0);
+  const [modeIndex, setModeIndex] = useState(-1);
   const [volume, setVolume] = useState(5);
+  const [lastAudibleVolume, setLastAudibleVolume] = useState(5);
+  const { deviceStatus, audioModes } = useBluetoothSession();
+  const audioVolume = deviceStatus?.audioVolume;
+  const audioPlaying = deviceStatus?.audioPlaying;
+  const selectedMode = deviceStatus?.audioModeIndex;
+
+  useEffect(() => {
+    setModeIndex(audioModes.findIndex(mode => mode.index === selectedMode));
+  }, [audioModes, selectedMode]);
+
+  const selectMode = useCallback(async (index: number) => {
+    const mode = audioModes[index];
+    if (!mode) throw new Error('This audio mode is not available on the connected ball.');
+    await selectBallAudioMode(mode.index);
+    await sendCommandToBall('PLAY');
+  }, [audioModes]);
+
+  useEffect(() => {
+    if (volume > 0) setLastAudibleVolume(volume);
+  }, [volume]);
+
+  useEffect(() => {
+    if (audioVolume !== undefined) setVolume(audioVolume);
+  }, [audioVolume]);
+
+  useEffect(() => {
+    if (audioPlaying !== undefined) setIsPlaying(audioPlaying);
+  }, [audioPlaying]);
 
   return (
-    <PlayerStateContext.Provider value={{ isPlaying, modeIndex, volume, setIsPlaying, setModeIndex, setVolume }}>
+    <PlayerStateContext.Provider value={{ isPlaying, modeIndex, audioModes, selectMode, volume, lastAudibleVolume, setIsPlaying, setModeIndex, setVolume }}>
       {children}
     </PlayerStateContext.Provider>
   );

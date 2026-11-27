@@ -14,7 +14,7 @@ export default function GamesScreen() {
   const router = useRouter();
   const { theme } = useTheme();
   const { isConnected, canSendCommands } = useBluetoothSession();
-  const { setModeIndex, setVolume, setIsPlaying } = usePlayerState();
+  const { audioModes, setModeIndex, setVolume, setIsPlaying } = usePlayerState();
   const initialApiUrl = process.env.EXPO_PUBLIC_GAME_API_URL || 'http://localhost:8082';
   const [apiUrl, setApiUrl] = useState(initialApiUrl);
   const [games, setGames] = useState<ServerGame[]>([]);
@@ -22,7 +22,6 @@ export default function GamesScreen() {
   const [serverAvailable, setServerAvailable] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [reload, setReload] = useState(0);
   const [loadedUrl, setLoadedUrl] = useState(initialApiUrl);
@@ -66,13 +65,12 @@ export default function GamesScreen() {
     if (!canStart || !selectedGame) return;
     setStarting(true);
     setError(null);
-    setActiveId(null);
     try {
       const index = await startGame(selectedGame);
       setModeIndex(index);
       setVolume(selectedGame.definition.volume);
       setIsPlaying(true);
-      setActiveId(selectedGame.id);
+      router.replace('/control');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Spel starten mislukt.');
     } finally {
@@ -121,11 +119,10 @@ export default function GamesScreen() {
             <Pressable key={game.id} accessibilityRole="radio" accessibilityState={{ checked: selected }} aria-checked={selected} disabled={starting}
               onPress={() => setSelectedId(game.id)} style={[styles.game, { borderColor: selected ? theme.accent : theme.textMuted }]}>
               <View style={[styles.swatch, { backgroundColor: swatch }]} />
-              <Ionicons name={game.definition.audioType === 'wav' ? 'pulse' : 'musical-notes'} size={32} color={theme.text} />
+              <Ionicons name={audioModes.find(mode => mode.id === game.definition.audioType)?.category === 'WAV DSP' ? 'pulse' : 'musical-notes'} size={32} color={theme.text} />
               <View style={styles.gameText}>
                 <Text style={[styles.title, { color: theme.text }]}>{game.title}</Text>
-                <Text style={[styles.subtitle, { color: theme.textMuted }]}>{game.definition.audioType === 'wav' ? 'WAV' : 'Music Box'}</Text>
-                {activeId === game.id && isConnected && <Text style={{ color: theme.accent }}>Actief</Text>}
+                <Text style={[styles.subtitle, { color: theme.textMuted }]}>{audioModes.find(mode => mode.id === game.definition.audioType)?.title ?? game.definition.audioType}</Text>
               </View>
               <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={24} color={selected ? theme.accent : theme.textMuted} />
             </Pressable>

@@ -152,16 +152,23 @@ export default function ScanScreen() {
     setErrorMessage(null);
     setDevices([]);
     try {
-      const foundDevices = await scanForVisioballs();
+      const foundDevices = await scanForVisioballs(setDevices);
       setDevices(foundDevices);
+      if (Platform.OS === 'web' && foundDevices.length === 1) {
+        setConnectingId(foundDevices[0].id);
+        const success = await connectToBall(foundDevices[0]);
+        if (!success) throw new Error(t('couldNotConnect'));
+        router.replace('/control');
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : t('bluetoothFailed');
       setErrorMessage(message);
       Alert.alert(t('bluetoothFailed'), message);
     } finally {
+      setConnectingId(null);
       setLoading(false);
     }
-  }, [t]);
+  }, [connectToBall, router, t]);
 
   useEffect(() => {
     if (Platform.OS !== 'web') void loadDevices();
@@ -180,10 +187,17 @@ export default function ScanScreen() {
     try {
       setConnectingId(device.id);
       const success = await connectToBall(device);
-      if (success) { setConnectedDeviceId(device.id); return; }
+      if (success) {
+        setConnectedDeviceId(device.id);
+        router.replace('/control');
+        return;
+      }
+      setErrorMessage(t('couldNotConnect'));
       Alert.alert(t('failed'), t('couldNotConnect'));
     } catch (error) {
-      Alert.alert(t('failed'), error instanceof Error ? error.message : t('couldNotConnect'));
+      const message = error instanceof Error ? error.message : t('couldNotConnect');
+      setErrorMessage(message);
+      Alert.alert(t('failed'), message);
     } finally {
       setConnectingId(null);
     }
@@ -263,7 +277,7 @@ export default function ScanScreen() {
   };
 
   const renderDeviceArea = () => {
-    if (loading) {
+    if (loading && devices.length === 0) {
       return (
         <View style={styles.stateCard}>
           <ActivityIndicator color={theme.accent} size="large" />
