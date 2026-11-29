@@ -105,13 +105,6 @@ function makeStyles(theme: ThemeColors, isDark: boolean, stageSize: number) {
     tileIconWrap: { width: 52, height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
     tileTitle: { color: theme.text, fontSize: 14, fontWeight: '800' },
     tileSub: { color: theme.textMuted, fontSize: 11, fontWeight: '500' },
-    sheetSleepRow: {
-      flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-      backgroundColor: theme.card, borderRadius: 16, paddingVertical: 14, paddingHorizontal: 16,
-      marginBottom: 10, borderWidth: 1, borderColor: theme.border,
-    },
-    sheetSleepText: { color: theme.text, fontSize: 15, fontWeight: '800' },
-    sheetSleepSub: { color: theme.textMuted, fontSize: 12, fontWeight: '500', marginTop: 2 },
     disconnectRow: {
       alignItems: 'center',
       backgroundColor: 'rgba(239,68,68,0.10)',
@@ -128,10 +121,6 @@ function makeStyles(theme: ThemeColors, isDark: boolean, stageSize: number) {
     },
     sheetDisconnectRow: { marginTop: 0, marginBottom: 4 },
     disconnectText: { color: '#EF4444', fontSize: 15, fontWeight: '800' },
-    track: { width: 48, height: 28, borderRadius: 14, backgroundColor: theme.tickInactive, padding: 3 },
-    trackOn: { backgroundColor: theme.accent },
-    thumb: { width: 22, height: 22, borderRadius: 11, backgroundColor: theme.textSubtle },
-    thumbOn: { backgroundColor: '#fff', transform: [{ translateX: 20 }] },
     disabledPressable: { opacity: 0.55 },
     footer: { color: theme.textSubtle, fontSize: 12, fontWeight: '600', textAlign: 'center', marginTop: 20 },
     pressed: { opacity: 0.75, transform: [{ scale: 0.97 }] },
@@ -178,8 +167,6 @@ export default function ControlScreen() {
   const { isPlaying, modeIndex, audioModes, selectMode, volume, lastAudibleVolume, setIsPlaying, setVolume } = usePlayerState();
 
   const [disconnectSending, setDisconnectSending] = useState(false);
-  const [sleepSending, setSleepSending] = useState(false);
-  const [sleepMode, setSleepMode] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [volumeError, setVolumeError] = useState<string | null>(null);
   const [displayVolume, setDisplayVolume] = useState(volume);
@@ -481,26 +468,12 @@ export default function ControlScreen() {
     sendVolume(roundedVolume);
   };
 
-  const handleSleepModeToggle = async () => {
-    const nextSleepMode = !sleepMode;
-    if (!deviceReady) { router.replace('/scan' as Href); return; }
-    if (!canSendCommands) { Alert.alert(t('sleepUnavailable'), 'The BLE command channel is not ready yet.'); return; }
-    try {
-      setSleepSending(true);
-      await sendCommandToBall(nextSleepMode ? 'SLEEP' : 'WAKE');
-      setSleepMode(nextSleepMode);
-    } catch (e) {
-      Alert.alert(t('sleepCmdFailed'), e instanceof Error ? e.message : 'Could not change the device sleep mode.');
-    } finally { setSleepSending(false); }
-  };
-
   const handleDisconnect = async () => {
     if (!deviceReady) { closeSheet(); router.replace('/scan' as Href); return; }
     try {
       setDisconnectSending(true);
       await disconnectFromBall();
       setIsPlaying(false);
-      setSleepMode(false);
       if (sheetOpen) closeSheet();
       router.replace('/scan' as Href);
     } catch (e) {
@@ -670,26 +643,6 @@ export default function ControlScreen() {
             <Tile color={theme.accentAlt} icon="settings-sharp" sub={t('settingsSub')} styles={styles}
               title={t('Settings')} onPress={() => { closeSheet(); router.push('/settings' as Href); }} />
           </View>
-
-          {deviceReady && (
-            <Pressable
-              disabled={sleepSending}
-              onPress={() => void handleSleepModeToggle()}
-              style={({ pressed }) => [
-                styles.sheetSleepRow,
-                pressed && styles.pressed,
-                sleepSending && styles.disabledPressable,
-              ]}
-            >
-              <View>
-                <Text style={styles.sheetSleepText}>{t('sleepMode')}</Text>
-                <Text style={styles.sheetSleepSub}>{sleepSending ? t('updating') : t('sleepModeSub')}</Text>
-              </View>
-              <View style={[styles.track, sleepMode && styles.trackOn]}>
-                <View style={[styles.thumb, sleepMode && styles.thumbOn]} />
-              </View>
-            </Pressable>
-          )}
 
           {deviceReady && (
             <Pressable

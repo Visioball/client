@@ -28,8 +28,7 @@ export const COMMAND_CHARACTERISTIC_UUID = BLE_COMMAND_UUID;
 export const BATTERY_CHARACTERISTIC_UUID = BLE_BATTERY_UUID;
 
 const ALLOWED_COMMANDS = new Set([
-  'ON', 'OFF', 'SLEEP', 'WAKE', 'PLAY', 'PAUSE', 'NEXT', 'PREV', 'PING', 'PING_STOP',
-  'SONG1', 'SONG2', 'SONG3', 'SONG4', 'SONG5',
+  'ON', 'OFF', 'PLAY', 'PAUSE', 'PING', 'PING_STOP',
 ]);
 const ALLOWED_PATTERNS = [
   /^MODE:([0-9]|1[0-9]|2[0-4])$/,
@@ -40,7 +39,7 @@ const ALLOWED_PATTERNS = [
 function validateCommand(command: string): void {
   if (ALLOWED_COMMANDS.has(command)) return;
   if (ALLOWED_PATTERNS.some(p => p.test(command))) return;
-  throw new Error(`Command "${command}" is not permitted. Allowed: MODE:0-24, ON, OFF, SLEEP, WAKE, PLAY, PAUSE, NEXT, PREV, PING, PING_STOP, VOL:<0-100>, FREQ:<hz>`);
+  throw new Error(`Command "${command}" is not permitted. Allowed: MODE:0-24, ON, OFF, PLAY, PAUSE, PING, PING_STOP, VOL:<0-100>, FREQ:<hz>`);
 }
 type BleRuntime = typeof import('react-native-ble-plx');
 export type BluetoothSessionSnapshot = {
@@ -1334,8 +1333,8 @@ async function writeCommand(command: string, generation: number, isConfiguration
       const chunk = payload.slice(offset, offset + chunkSize);
       if (characteristic.writeValueWithResponse) {
         await characteristic.writeValueWithResponse(chunk);
-      } else if (command === 'DISCONNECT' || command === 'CANCEL_DISCONNECT') {
-        throw new Error('The browser does not support a reliable disconnect command.');
+      } else if (command === 'DISCONNECT' || command === 'CANCEL_DISCONNECT' || command === 'PING') {
+        throw new Error('The browser does not support a reliable write for this command.');
       } else if (characteristic.writeValue) {
         await characteristic.writeValue(chunk);
       } else {
@@ -1377,9 +1376,9 @@ async function writeCommand(command: string, generation: number, isConfiguration
   }
   const payload = encodeCommandPayload(command);
 
-  if (command === 'DISCONNECT' || command === 'CANCEL_DISCONNECT') {
+  if (command === 'DISCONNECT' || command === 'CANCEL_DISCONNECT' || command === 'PING') {
     if (characteristic.isWritableWithoutResponse && !characteristic.isWritableWithResponse) {
-      throw new Error('The ball does not support a reliable disconnect command.');
+      throw new Error('The ball does not support a reliable write for this command.');
     }
     await characteristic.writeWithResponse(payload);
     return;

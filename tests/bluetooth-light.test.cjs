@@ -7,7 +7,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-async function createSession(write, platform = 'web', initialStatus = null, disconnectDuringRead = false, audioModes = null, controlledReconnectTimers = false) {
+async function createSession(write, platform = 'web', initialStatus = null, disconnectDuringRead = false, audioModes = null, controlledReconnectTimers = false, reliableWrites = true) {
   const timers = [];
   const pendingTimers = new Map();
   let nextTimer = 1;
@@ -42,10 +42,11 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
   };
   const characteristic = {
     uuid: 'beb5483e-36e1-4688-b7f5-ea07361b26a8',
-    isWritableWithResponse: true,
-    isWritableWithoutResponse: false,
+    isWritableWithResponse: reliableWrites,
+    isWritableWithoutResponse: !reliableWrites,
     async writeWithResponse(value) { await write(Buffer.from(value, 'base64')); },
-    writeValueWithResponse: write,
+    writeValueWithResponse: reliableWrites ? write : undefined,
+    writeValue: write,
   };
   const device = {
     id: 'ball',
@@ -282,6 +283,26 @@ test('native BLE commands reuse the characteristic discovered at connection', as
   await service.sendCommandToBall('PLAY');
   await service.sendCommandToBall('VOL:30');
   assert.equal(getDiscoveryCount(), afterConnection);
+});
+
+for (const platform of ['web', 'ios']) {
+  test(`${platform} ping requires a confirmed BLE write`, async () => {
+    const writes = [];
+    const { service } = await createSession(async bytes => writes.push(Buffer.from(bytes).toString()), platform);
+    await service.sendCommandToBall('PING');
+    assert.deepEqual(writes, ['PING']);
+    const unreliable = await createSession(async () => assert.fail('Unexpected write'), platform, null, false, null, false, false);
+    await assert.rejects(unreliable.service.sendCommandToBall('PING'), /reliable write/);
+    const failing = await createSession(async () => { throw new Error('Ping failed'); }, platform);
+    await assert.rejects(failing.service.sendCommandToBall('PING'), /Ping failed/);
+  });
+}
+
+test('obsolete sleep and song commands are rejected', async () => {
+  const { service } = await createSession(async () => assert.fail('Unexpected write'));
+  for (const command of ['SLEEP', 'WAKE', 'NEXT', 'PREV', 'SONG1', 'SONG5']) {
+    await assert.rejects(service.sendCommandToBall(command), /not permitted/);
+  }
 });
 
 test('failed configuration waits for firmware timeout before the next command', async () => {
