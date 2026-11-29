@@ -7,10 +7,16 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-async function createSession(write, platform = 'web', initialStatus = null, disconnectDuringRead = false, audioModes = null) {
+async function createSession(write, platform = 'web', initialStatus = null, disconnectDuringRead = false, audioModes = null, controlledReconnectTimers = false) {
   const timers = [];
+  const pendingTimers = new Map();
+  let nextTimer = 1;
   let statusListener;
   let disconnectListener;
+  let nativeDisconnectListener;
+  let connectAttempts = 0;
+  let failConnect = false;
+  let failCancel = false;
   let discoveryCount = 0;
   const statusValue = initialStatus ? Uint8Array.from(initialStatus) : null;
   const catalogValue = audioModes ? Buffer.from(JSON.stringify({ version: 1, modes: audioModes })) : null;
@@ -56,6 +62,8 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
     gatt: {
       connected: false,
       async connect() {
+        connectAttempts += 1;
+        if (failConnect) throw new Error('Connection failed');
         this.connected = true;
         return {
           async getPrimaryService() {
@@ -81,8 +89,19 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
   class BleManager {
     async state() { return 'PoweredOn'; }
     async isDeviceConnected() { return false; }
-    async connectToDevice() { return device; }
-    onDeviceDisconnected() { return { remove() {} }; }
+    async connectToDevice() {
+      connectAttempts += 1;
+      if (failConnect) throw new Error('Connection failed');
+      return device;
+    }
+    async cancelDeviceConnection() {
+      if (failCancel) throw new Error('Disconnect failed');
+      nativeDisconnectListener?.();
+    }
+    onDeviceDisconnected(_id, listener) {
+      nativeDisconnectListener = listener;
+      return { remove() { nativeDisconnectListener = undefined; } };
+    }
   }
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'bluetoothService.ts'), 'utf8');
   const js = ts.transpileModule(source, {
@@ -100,7 +119,7 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
       if (name === 'react-native') return { Platform: { OS: platform } };
       if (name === 'react-native-ble-plx') return { BleManager, State: { PoweredOn: 'PoweredOn' } };
       if (name === '@react-native-async-storage/async-storage') {
-        return { default: { async setItem() {} } };
+        return { default: { async setItem() {}, async removeItem() {} } };
       }
       if (name === '../utils/storage') return { STORAGE_KEYS: {} };
       if (name === './communicationProtocol') return protocolExports;
@@ -109,8 +128,16 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
     navigator: { bluetooth: { async requestDevice() { return device; } } },
     TextEncoder,
     Error,
-    setTimeout(callback, ms) { timers.push(ms); return setTimeout(callback, 0); },
-    clearTimeout,
+    setTimeout(callback, ms) {
+      timers.push(ms);
+      if ((controlledReconnectTimers || disconnectDuringRead) && (ms === 1500 || ms === 5000)) {
+        const id = nextTimer++;
+        pendingTimers.set(id, callback);
+        return id;
+      }
+      return setTimeout(callback, 0);
+    },
+    clearTimeout(id) { if (!pendingTimers.delete(id)) clearTimeout(id); },
     setInterval,
     clearInterval,
     console: { warn() {} },
@@ -126,7 +153,26 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
     status.value = new DataView(data.buffer);
     statusListener?.({ target: status });
   }
-  return { service: exports, timers, notify, connected, getDiscoveryCount: () => discoveryCount };
+  function loseConnection() {
+    if (platform === 'web') {
+      device.gatt.connected = false;
+      disconnectListener?.();
+    } else {
+      nativeDisconnectListener?.();
+    }
+  }
+  async function runReconnectTimer() {
+    const [id, callback] = pendingTimers.entries().next().value;
+    pendingTimers.delete(id);
+    callback();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return {
+    service: exports, timers, notify, connected, loseConnection, runReconnectTimer,
+    getDiscoveryCount: () => discoveryCount, getConnectAttempts: () => connectAttempts,
+    setConnectFailure: value => { failConnect = value; },
+    setCancelFailure: value => { failCancel = value; }, pendingTimerCount: () => pendingTimers.size,
+  };
 }
 
 const catalogEntries = [
@@ -257,14 +303,14 @@ test('failed configuration waits for firmware timeout before the next command', 
 test('commands queued on a previous connection are not sent after reconnecting', async () => {
   let release;
   const writes = [];
-  const { service } = await createSession(async bytes => {
+  const { service, loseConnection } = await createSession(async bytes => {
     writes.push(Buffer.from(bytes).toString('utf8'));
     if (writes.length === 1) await new Promise(resolve => { release = resolve; });
   });
   const light = service.setBallLightEnabled(true);
   while (!release) await new Promise(resolve => setImmediate(resolve));
   const play = service.sendCommandToBall('PLAY');
-  await service.disconnectFromBall();
+  loseConnection();
   const [ball] = await service.scanForVisioballs();
   await service.connectToBall(ball);
   release();
@@ -272,4 +318,53 @@ test('commands queued on a previous connection are not sent after reconnecting',
   await assert.rejects(play, /connection changed/);
   await service.setBallLightIntensity(0);
   assert.equal(writes.slice(1).join(''), '{"configuration":{"light":{"intensity":0}}}');
+});
+
+for (const platform of ['web', 'ios']) {
+  test(`${platform} retries unexpected loss and reconnects`, async () => {
+    const session = await createSession(async () => {}, platform, null, false, null, true);
+    session.setConnectFailure(true);
+    session.loseConnection();
+    assert.equal(session.service.getBluetoothSessionSnapshot().isConnected, false);
+    assert.equal(session.pendingTimerCount(), 1);
+    await session.runReconnectTimer();
+    assert.equal(session.pendingTimerCount(), 1);
+    session.setConnectFailure(false);
+    await session.runReconnectTimer();
+    assert.equal(session.service.getBluetoothSessionSnapshot().isConnected, true);
+    assert.equal(session.getConnectAttempts(), 3);
+    assert.equal(session.pendingTimerCount(), 0);
+  });
+}
+
+test('manual web disconnect sends the command and cancels reconnect', async () => {
+  const writes = [];
+  const session = await createSession(async bytes => writes.push(Buffer.from(bytes).toString()));
+  await session.service.disconnectFromBall();
+  assert.deepEqual(writes, ['DISCONNECT']);
+  assert.equal(session.service.getBluetoothSessionSnapshot().isConnected, false);
+  assert.equal(session.pendingTimerCount(), 0);
+});
+
+test('native disconnect failure cancels the firmware disconnect intention', async () => {
+  const writes = [];
+  const session = await createSession(async bytes => writes.push(Buffer.from(bytes).toString()), 'ios');
+  session.setCancelFailure(true);
+  await assert.rejects(session.service.disconnectFromBall(), /Disconnect failed/);
+  assert.deepEqual(writes, ['DISCONNECT', 'CANCEL_DISCONNECT']);
+  assert.equal(session.service.getBluetoothSessionSnapshot().isConnected, true);
+});
+
+test('failed manual disconnect write leaves the session connected', async () => {
+  const session = await createSession(async () => { throw new Error('Write failed'); });
+  await assert.rejects(session.service.disconnectFromBall(), /Write failed/);
+  assert.equal(session.service.getBluetoothSessionSnapshot().isConnected, true);
+});
+
+test('manual disconnect cancels a pending retry after loss', async () => {
+  const session = await createSession(async () => {}, 'web', null, false, null, true);
+  session.loseConnection();
+  assert.equal(session.pendingTimerCount(), 1);
+  await session.service.disconnectFromBall();
+  assert.equal(session.pendingTimerCount(), 0);
 });

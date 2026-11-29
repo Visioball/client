@@ -21,6 +21,7 @@ const ADVERTISING_RECOVERY_MS = 1500;
 const BATTERY_POLL_INTERVAL_MS = 1500;
 const CONFIGURATION_CHUNK_BYTES = 20;
 const CONFIGURATION_TIMEOUT_MS = 5100;
+const RECONNECT_DELAY_MS = 5000;
 export const TARGET_BLE_DEVICE_NAME = 'Visioball';
 export const COMMAND_SERVICE_UUID = BLE_SERVICE_UUID;
 export const COMMAND_CHARACTERISTIC_UUID = BLE_COMMAND_UUID;
@@ -102,6 +103,11 @@ let webDisconnectListenerDevice: WebBluetoothDevice | null = null;
 let lastKnownDeviceId: string | null = null;
 let lastDisconnectAt = 0;
 let connectionGeneration = 0;
+let reconnectGeneration = 0;
+let reconnectTargetId: string | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt: Promise<void> | null = null;
+let manualDisconnecting = false;
 let commandWriteQueue: Promise<void> = Promise.resolve();
 let audioSelectionQueue: Promise<void> = Promise.resolve();
 const verifiedDeviceIds = new Set<string>();
@@ -153,6 +159,37 @@ function updateSessionSnapshot() {
 
 function emitSessionChange() {
   sessionListeners.forEach((listener) => listener());
+}
+
+function stopAutoReconnect() {
+  reconnectGeneration += 1;
+  reconnectTargetId = null;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+}
+
+function startAutoReconnect(device: BallDevice) {
+  if (manualDisconnecting || reconnectTargetId === device.id) return;
+  stopAutoReconnect();
+  reconnectTargetId = device.id;
+  const generation = reconnectGeneration;
+  const attempt = () => {
+    reconnectTimer = null;
+    if (generation !== reconnectGeneration || sessionSnapshot.isConnected) return;
+    reconnectAttempt = (async () => {
+      try {
+        await connectToBallInternal(device, generation);
+      } catch (error) {
+        console.warn('[BLE] Reconnect attempt failed:', error);
+      }
+    })().finally(() => {
+      reconnectAttempt = null;
+      if (generation === reconnectGeneration && !sessionSnapshot.isConnected) {
+        reconnectTimer = setTimeout(attempt, RECONNECT_DELAY_MS);
+      }
+    });
+  };
+  reconnectTimer = setTimeout(attempt, ADVERTISING_RECOVERY_MS);
 }
 
 function applyDeviceStatus(bytes: Uint8Array, generation: number) {
@@ -241,8 +278,12 @@ function setConnectedDevice(nextDevice: Device | null) {
   }
 
   if (nextDevice) {
+    stopAutoReconnect();
     disconnectSubscription = getBleManager().onDeviceDisconnected(nextDevice.id, () => {
+      if (connectedDevice !== nextDevice) return;
+      const disconnected = toBallDevice(nextDevice);
       setConnectedDevice(null);
+      startAutoReconnect(disconnected);
     });
   }
 
@@ -426,6 +467,7 @@ function applyWebBatteryValue(value: DataView | null): void {
 }
 
 function handleWebDisconnect(): void {
+  const disconnected = webConnectedDevice;
   connectionGeneration += 1;
   if (webStatusCharacteristic && webStatusListener) {
     webStatusCharacteristic.removeEventListener('characteristicvaluechanged', webStatusListener);
@@ -439,9 +481,10 @@ function handleWebDisconnect(): void {
   setBatteryInfo({ batteryIsCharging: null, batteryLevel: null });
   updateSessionSnapshot();
   emitSessionChange();
+  if (disconnected) startAutoReconnect(disconnected);
 }
 
-async function connectToWebBall(device: BallDevice): Promise<boolean> {
+async function connectToWebBall(device: BallDevice, reconnectToken?: number): Promise<boolean> {
   const selectedDevice = webDevice;
   if (!selectedDevice || selectedDevice.id !== device.id || !selectedDevice.gatt) {
     throw new Error('Select the Visioball again before connecting.');
@@ -450,8 +493,22 @@ async function connectToWebBall(device: BallDevice): Promise<boolean> {
   if (selectedDevice.gatt.connected && webConnectedDevice?.id === device.id) return true;
 
   const server = await selectedDevice.gatt.connect();
-  const service = await server.getPrimaryService(COMMAND_SERVICE_UUID);
-  webCommandCharacteristic = await service.getCharacteristic(COMMAND_CHARACTERISTIC_UUID);
+  if (reconnectToken !== undefined && reconnectToken !== reconnectGeneration) {
+    selectedDevice.gatt.disconnect();
+    return false;
+  }
+  let service: Awaited<ReturnType<typeof server.getPrimaryService>>;
+  try {
+    service = await server.getPrimaryService(COMMAND_SERVICE_UUID);
+    webCommandCharacteristic = await service.getCharacteristic(COMMAND_CHARACTERISTIC_UUID);
+  } catch (error) {
+    selectedDevice.gatt.disconnect();
+    throw error;
+  }
+  if (reconnectToken !== undefined && reconnectToken !== reconnectGeneration) {
+    selectedDevice.gatt.disconnect();
+    return false;
+  }
   connectionGeneration += 1;
   const generation = connectionGeneration;
   webConnectedDevice = {
@@ -460,6 +517,7 @@ async function connectToWebBall(device: BallDevice): Promise<boolean> {
     localName: selectedDevice.name,
     rssi: null,
   };
+  stopAutoReconnect();
   updateSessionSnapshot();
   emitSessionChange();
 
@@ -1080,7 +1138,13 @@ export async function scanForVisioballs(onDevicesFound?: (devices: BallDevice[])
 }
 
 export async function connectToBall(device: BallDevice): Promise<boolean> {
-  if (Platform.OS === 'web') return connectToWebBall(device);
+  stopAutoReconnect();
+  if (reconnectAttempt) await reconnectAttempt;
+  return connectToBallInternal(device);
+}
+
+async function connectToBallInternal(device: BallDevice, reconnectToken?: number): Promise<boolean> {
+  if (Platform.OS === 'web') return connectToWebBall(device, reconnectToken);
 
   await requestBluetoothPermissions();
   await ensureBluetoothReady();
@@ -1119,14 +1183,28 @@ export async function connectToBall(device: BallDevice): Promise<boolean> {
     nextConnectedDevice = await connectFresh(device.id);
   }
 
-  const { refreshedDevice, characteristic } = await resolveCommandTarget(nextConnectedDevice);
-
-  if (!hasExactTargetName(refreshedDevice) && device.name !== TARGET_BLE_DEVICE_NAME) {
-    throw new Error(
-      `Connected device name does not match ${TARGET_BLE_DEVICE_NAME}. Found ${getAdvertisedName(refreshedDevice) ?? device.name}.`
-    );
+  let target: Awaited<ReturnType<typeof resolveCommandTarget>>;
+  try {
+    target = await resolveCommandTarget(nextConnectedDevice);
+    if (!hasExactTargetName(target.refreshedDevice) && device.name !== TARGET_BLE_DEVICE_NAME) {
+      throw new Error(
+        `Connected device name does not match ${TARGET_BLE_DEVICE_NAME}. Found ${getAdvertisedName(target.refreshedDevice) ?? device.name}.`
+      );
+    }
+  } catch (error) {
+    try {
+      await manager.cancelDeviceConnection(device.id);
+    } catch (disconnectError) {
+      console.warn('[BLE] Could not close incomplete connection:', disconnectError);
+    }
+    throw error;
   }
 
+  if (reconnectToken !== undefined && reconnectToken !== reconnectGeneration) {
+    await manager.cancelDeviceConnection(device.id);
+    return false;
+  }
+  const { refreshedDevice, characteristic } = target;
   verifiedDeviceIds.add(refreshedDevice.id);
   lastKnownDeviceId = refreshedDevice.id;
   setConnectedDevice(refreshedDevice);
@@ -1138,23 +1216,45 @@ export async function connectToBall(device: BallDevice): Promise<boolean> {
 }
 
 export async function disconnectFromBall(): Promise<void> {
-  if (Platform.OS === 'web') {
-    webDevice?.gatt?.disconnect();
-    handleWebDisconnect();
-    return;
+  stopAutoReconnect();
+  manualDisconnecting = true;
+  const previousDevice = sessionSnapshot.connectedDevice;
+  let commandSent = false;
+  try {
+    if (reconnectAttempt) await reconnectAttempt;
+    if (Platform.OS === 'web') {
+      if (webConnectedDevice) {
+        await writeCommandToBall('DISCONNECT');
+        commandSent = true;
+        webDevice?.gatt?.disconnect();
+        handleWebDisconnect();
+      }
+    } else if (connectedDevice) {
+      const deviceToDisconnect = connectedDevice;
+      await writeCommandToBall('DISCONNECT');
+      commandSent = true;
+      await getBleManager().cancelDeviceConnection(deviceToDisconnect.id);
+      await waitForDeviceDisconnected(deviceToDisconnect.id);
+      setConnectedDevice(null);
+      lastDisconnectAt = Date.now();
+      await delay(ADVERTISING_RECOVERY_MS);
+    }
+    await clearRememberedBallDevice();
+  } catch (error) {
+    if (commandSent && sessionSnapshot.isConnected) {
+      try {
+        await writeCommandToBall('CANCEL_DISCONNECT');
+      } catch (cancelError) {
+        console.warn('[BLE] Could not cancel manual disconnect:', cancelError);
+      }
+    } else if (!commandSent && !sessionSnapshot.isConnected && previousDevice) {
+      manualDisconnecting = false;
+      startAutoReconnect(previousDevice);
+    }
+    throw error;
+  } finally {
+    manualDisconnecting = false;
   }
-
-  if (!connectedDevice) {
-    return;
-  }
-
-  const deviceToDisconnect = connectedDevice;
-
-  await getBleManager().cancelDeviceConnection(deviceToDisconnect.id);
-  await waitForDeviceDisconnected(deviceToDisconnect.id);
-  setConnectedDevice(null);
-  lastDisconnectAt = Date.now();
-  await delay(ADVERTISING_RECOVERY_MS);
 }
 
 export async function clearRememberedBallDevice(): Promise<void> {
@@ -1234,6 +1334,8 @@ async function writeCommand(command: string, generation: number, isConfiguration
       const chunk = payload.slice(offset, offset + chunkSize);
       if (characteristic.writeValueWithResponse) {
         await characteristic.writeValueWithResponse(chunk);
+      } else if (command === 'DISCONNECT' || command === 'CANCEL_DISCONNECT') {
+        throw new Error('The browser does not support a reliable disconnect command.');
       } else if (characteristic.writeValue) {
         await characteristic.writeValue(chunk);
       } else {
@@ -1275,6 +1377,13 @@ async function writeCommand(command: string, generation: number, isConfiguration
   }
   const payload = encodeCommandPayload(command);
 
+  if (command === 'DISCONNECT' || command === 'CANCEL_DISCONNECT') {
+    if (characteristic.isWritableWithoutResponse && !characteristic.isWritableWithResponse) {
+      throw new Error('The ball does not support a reliable disconnect command.');
+    }
+    await characteristic.writeWithResponse(payload);
+    return;
+  }
   if (characteristic.isWritableWithResponse) {
     await characteristic.writeWithResponse(payload);
     return;

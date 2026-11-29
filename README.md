@@ -20,7 +20,13 @@ A React Native mobile application for connecting to and controlling a BLE-enable
   ball's light and adjust brightness. Light and audio status are read from
   the ball using the versioned BLE status protocol; this requires updated
   firmware. Brightness is sent when released and does not turn the light on.
-  The ball also turns it off on BLE disconnect.
+  The ball turns it off on a deliberate disconnect, but keeps its current
+  light and audio settings on unexpected connection loss.
+- **Connection recovery** - while the app is running it retries an unexpected
+  BLE loss; manual disconnect cancels retries. The updated ball firmware is
+  required to distinguish these cases. Background or closed-app recovery
+  depends on OS and browser restrictions. On the DevKit, ten consecutive
+  minutes without movement after loss causes deep sleep.
 - **Audio mute** - mute or restore the previous volume without pausing audio.
 - **Light & dark theme** - full theme system with a deep teal dark mode and a mint light mode, applies across the app
 - **5 languages** - English, Dutch, French, German, Bulgarian (switch in Settings)

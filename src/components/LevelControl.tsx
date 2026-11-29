@@ -62,7 +62,7 @@ export function LevelControl({
         </Pressable>
         <View style={styles.slider}>
           <FrequencySlider
-            minimumValue={0} maximumValue={100} step={5} value={value}
+            minimumValue={0} maximumValue={100} step={1} value={value}
             disabled={disabled} onValueChange={onValueChange} onSlidingComplete={onSlidingComplete}
           />
           <View style={styles.ticks}>

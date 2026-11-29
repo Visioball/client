@@ -301,7 +301,7 @@ export default function SoundPage() {
               value={volume}
               minimumValue={0}
               maximumValue={100}
-              step={5}
+              step={1}
               onValueChange={setVolume}
               onSlidingComplete={handleVolumeComplete}
             />
