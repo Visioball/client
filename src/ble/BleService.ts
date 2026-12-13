@@ -1,217 +1,251 @@
 /**
  * BleService.ts  (src/ble/BleService.ts)
  *
- * Nieuw t.o.v. de vorige versie:
- *  - echte naam en UUIDs van de ESP32
- *  - MTU-onderhandeling (grotere BLE-berichten)
- *  - sendGame(): stuurt een Game-JSON in stukjes (chunks) naar de bal
+ * Facade voor de rest van de app. Coördineert de andere klassen:
+ *   - BleStateMachine   : in welke toestand zijn we, en wat mag nu?
+ *   - PermissionManager : Android-permissies
+ *   - BleConnection     : de actieve verbinding (schrijven/luisteren)
+ *   - GameTransfer      : game in chunks versturen
  *
- * Protocol op de GAME-characteristic (elk bericht begint met 1 teken):
- *   'B' + lengte in bytes   -> begin van een game
- *   'D' + data              -> een stukje van de JSON (herhaald)
- *   'E'                     -> einde, de bal controleert de lengte
+ * Nieuw t.o.v. de vorige versie:
+ *  - elke actie gaat via de state machine, dus geen dubbele connect,
+ *    geen twee games tegelijk, geen schrijven tijdens het verbinden
+ *  - disconnect() kan ook tijdens scannen/verbinden (poging wordt afgebroken)
+ *  - scan-timer wordt altijd opgeruimd
+ *  - subscriptions worden ook bij een onverwachte disconnect opgeruimd
  */
 
-import { BleManager, Device, Characteristic, Subscription } from 'react-native-ble-plx';
+import { BleManager, Device } from 'react-native-ble-plx';
 import { Buffer } from 'buffer';
-import { PermissionsAndroid, Platform } from 'react-native';
+import {
+  COMMAND_CHARACTERISTIC_UUID,
+  DATA_CHARACTERISTIC_UUID,
+  ESP32_DEVICE_NAME,
+  GAME_CHARACTERISTIC_UUID,
+  REQUESTED_MTU,
+  SCAN_TIMEOUT_MS,
+  SERVICE_UUID,
+} from './BleConstants';
+import { BleConnection } from './BleConnection';
+import { BleState, BleStateMachine } from './BleStateMachine';
+import { Emitter, Unsubscribe } from './Emitter';
+import { GameTransfer, ProgressCallback } from './GameTransfer';
+import { PermissionManager } from './PermissionManager';
 import { Game } from './gameTypes';
 
-export const ESP32_DEVICE_NAME = 'ESP32-S3-TEST';
-export const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
-export const DATA_CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8'; // notify (bal -> app)
-export const COMMAND_CHARACTERISTIC_UUID = '1c95d5e3-d8f7-413a-bf3d-7a2e5d7be87e'; // write (app -> bal)
-export const GAME_CHARACTERISTIC_UUID = '6d2f3a10-8b5e-4c1a-9f47-2e8d5a7c1b93'; // write (game data, app -> bal)
+// Zodat bestaande imports uit './BleService' blijven werken
+export * from './BleConstants';
+export type { BleState, ConnectionState } from './BleStateMachine';
+export { toConnectionState } from './BleStateMachine';
 
-const REQUESTED_MTU = 185;
-
-type ConnectionState = 'disconnected' | 'scanning' | 'connecting' | 'connected';
-
-class BleServiceClass {
-  private manager: BleManager;
-  private device: Device | null = null;
-  private dataSubscription: Subscription | null = null;
-  private stateListeners: Set<(state: ConnectionState) => void> = new Set();
-  private dataListeners: Set<(data: string) => void> = new Set();
-  private currentState: ConnectionState = 'disconnected';
-
+/** Wordt gegooid als een verbindingspoging is afgebroken door disconnect(). */
+export class BleAbortError extends Error {
   constructor() {
-    this.manager = new BleManager();
+    super('Verbinden afgebroken');
+    this.name = 'BleAbortError';
+  }
+}
+
+/** Eén poging om te verbinden; kan halverwege worden afgebroken. */
+class ConnectAttempt {
+  cancelled = false;
+  deviceId: string | null = null;
+  cancelScan: (() => void) | null = null;
+
+  cancel(): void {
+    this.cancelled = true;
+    this.cancelScan?.();
   }
 
-  // ---- Permissions (Android 12+ vereist runtime permissions) ----
-  async requestPermissions(): Promise<boolean> {
-    if (Platform.OS !== 'android') return true;
+  throwIfCancelled(): void {
+    if (this.cancelled) throw new BleAbortError();
+  }
+}
 
-    if (Platform.Version >= 31) {
-      const granted = await PermissionsAndroid.requestMultiple([
-        PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
-        PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
-        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-      ]);
-      return Object.values(granted).every(
-        (result) => result === PermissionsAndroid.RESULTS.GRANTED
-      );
-    } else {
-      const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
-      );
-      return granted === PermissionsAndroid.RESULTS.GRANTED;
+function toError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+export class BleServiceClass {
+  private readonly manager: BleManager;
+  private readonly machine: BleStateMachine;
+  private readonly permissions = new PermissionManager();
+  private readonly data = new Emitter<string>();
+  private connection: BleConnection | null = null;
+  private attempt: ConnectAttempt | null = null;
+
+  constructor(manager: BleManager = new BleManager(), debug = false) {
+    this.manager = manager;
+    this.machine = new BleStateMachine(debug);
+  }
+
+  // ---- Subscriptions voor de UI-laag ----
+  onStateChange(listener: (state: BleState) => void): Unsubscribe {
+    listener(this.machine.state);
+    return this.machine.onTransition(({ to }) => listener(to));
+  }
+
+  onData(listener: (data: string) => void): Unsubscribe {
+    return this.data.subscribe(listener);
+  }
+
+  getConnectionState(): BleState {
+    return this.machine.state;
+  }
+
+  getLastError(): Error | null {
+    return this.machine.lastError;
+  }
+
+  // ---- Verbinden ----
+  async connectToDevice(deviceName: string = ESP32_DEVICE_NAME): Promise<void> {
+    if (!this.machine.send({ type: 'CONNECT' })) {
+      throw new Error(`Verbinden kan niet in toestand '${this.machine.state}'`);
+    }
+
+    const attempt = new ConnectAttempt();
+    this.attempt = attempt;
+
+    try {
+      // 1. Permissies
+      const granted = await this.permissions.requestBlePermissions();
+      attempt.throwIfCancelled();
+      if (!granted) throw new Error('Bluetooth-permissies geweigerd');
+      this.machine.send({ type: 'PERMISSIONS_GRANTED' });
+
+      // 2. Scannen
+      const device = await this.scanFor(deviceName, attempt);
+      attempt.throwIfCancelled();
+      attempt.deviceId = device.id;
+      this.machine.send({ type: 'DEVICE_FOUND' });
+
+      // 3. Verbinden + MTU + services
+      const connection = await BleConnection.open(device, REQUESTED_MTU);
+      if (attempt.cancelled) {
+        await connection.close().catch(() => undefined);
+        throw new BleAbortError();
+      }
+
+      this.connection = connection;
+      connection.onDisconnected(() => this.handleUnexpectedDisconnect());
+      connection.monitor(SERVICE_UUID, DATA_CHARACTERISTIC_UUID, (text) => this.data.emit(text));
+      this.machine.send({ type: 'CONNECTION_READY' });
+    } catch (err) {
+      // Afgebroken door disconnect(): die regelt de toestand zelf
+      if (attempt.cancelled) throw new BleAbortError();
+
+      this.connection?.dispose();
+      this.connection = null;
+      if (attempt.deviceId) {
+        // Geen half-open verbinding laten hangen
+        this.manager.cancelDeviceConnection(attempt.deviceId).catch(() => undefined);
+      }
+      this.machine.send({ type: 'FAILURE', error: toError(err) });
+      throw err;
+    } finally {
+      if (this.attempt === attempt) this.attempt = null;
     }
   }
 
-  // ---- State/data subscriptions voor de UI-laag ----
-  onStateChange(listener: (state: ConnectionState) => void): () => void {
-    this.stateListeners.add(listener);
-    listener(this.currentState);
-    return () => this.stateListeners.delete(listener);
-  }
-
-  onData(listener: (data: string) => void): () => void {
-    this.dataListeners.add(listener);
-    return () => this.dataListeners.delete(listener);
-  }
-
-  private setState(state: ConnectionState) {
-    this.currentState = state;
-    this.stateListeners.forEach((l) => l(state));
-  }
-
-  // ---- Scannen en verbinden ----
-  async connectToDevice(deviceName: string = ESP32_DEVICE_NAME): Promise<void> {
-    const permitted = await this.requestPermissions();
-    if (!permitted) throw new Error('Bluetooth-permissies geweigerd');
-
-    this.setState('scanning');
-
+  private scanFor(deviceName: string, attempt: ConnectAttempt): Promise<Device> {
     return new Promise((resolve, reject) => {
-      this.manager.startDeviceScan(null, null, async (error, scannedDevice) => {
-        if (error) {
-          this.setState('disconnected');
-          reject(error);
-          return;
-        }
+      let finished = false;
 
-        if (scannedDevice?.name === deviceName) {
-          this.manager.stopDeviceScan();
-          this.setState('connecting');
+      // Zorgt dat scan + timer altijd precies één keer worden gestopt
+      const finish = (action: () => void) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        this.manager.stopDeviceScan();
+        attempt.cancelScan = null;
+        action();
+      };
 
-          try {
-            let connected = await scannedDevice.connect();
+      const timer = setTimeout(
+        () =>
+          finish(() =>
+            reject(new Error(`'${deviceName}' niet gevonden binnen ${SCAN_TIMEOUT_MS / 1000}s`))
+          ),
+        SCAN_TIMEOUT_MS
+      );
 
-            // Grotere MTU = grotere BLE-berichten (minder chunks nodig)
-            try {
-              connected = await connected.requestMTU(REQUESTED_MTU);
-            } catch (mtuError) {
-              console.warn('MTU-onderhandeling mislukt, standaardgrootte wordt gebruikt', mtuError);
-            }
+      attempt.cancelScan = () => finish(() => reject(new BleAbortError()));
 
-            await connected.discoverAllServicesAndCharacteristics();
-            this.device = connected;
-            this.setState('connected');
-            this.subscribeToData();
-
-            connected.onDisconnected(() => {
-              this.setState('disconnected');
-              this.device = null;
-            });
-
-            resolve();
-          } catch (err) {
-            this.setState('disconnected');
-            reject(err);
-          }
-        }
+      this.manager.startDeviceScan(null, null, (error, scanned) => {
+        if (error) finish(() => reject(error));
+        else if (scanned?.name === deviceName) finish(() => resolve(scanned));
       });
-
-      // Stop scan na 10s als niets gevonden
-      setTimeout(() => {
-        if (this.currentState === 'scanning') {
-          this.manager.stopDeviceScan();
-          this.setState('disconnected');
-          reject(new Error('Device niet gevonden binnen 10s'));
-        }
-      }, 10000);
     });
   }
 
+  // ---- Verbreken ----
   async disconnect(): Promise<void> {
-    if (this.device) {
-      await this.device.cancelConnection();
-      this.device = null;
+    const attempt = this.attempt;
+    attempt?.cancel();
+
+    if (!this.machine.send({ type: 'DISCONNECT' })) {
+      // idle of error: niets om te verbreken, alleen de fout wissen
+      this.machine.send({ type: 'RESET' });
+      return;
     }
-    this.dataSubscription?.remove();
-    this.setState('disconnected');
+
+    // Tijdens permissies/scannen gaan we direct naar idle
+    if (this.machine.state !== 'disconnecting') return;
+
+    try {
+      if (this.connection) await this.connection.close();
+      else if (attempt?.deviceId) await this.manager.cancelDeviceConnection(attempt.deviceId);
+    } catch (err) {
+      console.warn('[BLE] Fout bij verbreken (genegeerd):', err);
+    } finally {
+      this.connection = null;
+      this.machine.send({ type: 'DISCONNECTED' });
+    }
   }
 
-  // ---- Data ontvangen via notify ----
-  private subscribeToData() {
-    if (!this.device) return;
-
-    this.dataSubscription = this.device.monitorCharacteristicForService(
-      SERVICE_UUID,
-      DATA_CHARACTERISTIC_UUID,
-      (error: Error | null, characteristic: Characteristic | null) => {
-        if (error) {
-          console.warn('BLE monitor error:', error);
-          return;
-        }
-        if (characteristic?.value) {
-          const decoded = Buffer.from(characteristic.value, 'base64').toString('utf-8');
-          this.dataListeners.forEach((l) => l(decoded));
-        }
-      }
-    );
+  private handleUnexpectedDisconnect(): void {
+    this.connection?.dispose();
+    this.connection = null;
+    this.machine.send({ type: 'DISCONNECTED' });
   }
 
   // ---- Commando's sturen naar de ESP32 ----
   async sendCommand(command: string): Promise<void> {
-    if (!this.device) throw new Error('Geen actieve verbinding');
-
-    const base64Command = Buffer.from(command, 'utf-8').toString('base64');
-    await this.device.writeCharacteristicWithResponseForService(
+    const connection = this.requireConnection();
+    await connection.write(
       SERVICE_UUID,
       COMMAND_CHARACTERISTIC_UUID,
-      base64Command
+      Buffer.from(command, 'utf-8')
     );
   }
 
   // ---- Game naar de bal sturen (in stukjes) ----
-  async sendGame(
-    game: Game,
-    onProgress?: (sentBytes: number, totalBytes: number) => void
-  ): Promise<void> {
-    if (!this.device) throw new Error('Geen actieve verbinding');
+  async sendGame(game: Game, onProgress?: ProgressCallback): Promise<void> {
+    const connection = this.requireConnection();
 
-    // Werk met bytes (niet tekens), zodat ook speciale tekens goed gaan
-    const payload = Buffer.from(JSON.stringify(game), 'utf-8');
-
-    // 3 bytes ATT-overhead en 1 byte voor ons eigen type-teken
-    const mtu = this.device.mtu ?? 23;
-    const chunkSize = Math.max(1, mtu - 3 - 1);
-
-    await this.writeGameFrame('B', Buffer.from(String(payload.length), 'ascii'));
-
-    for (let offset = 0; offset < payload.length; offset += chunkSize) {
-      await this.writeGameFrame('D', payload.subarray(offset, offset + chunkSize));
-      onProgress?.(Math.min(offset + chunkSize, payload.length), payload.length);
+    if (!this.machine.send({ type: 'SEND_GAME' })) {
+      throw new Error(`Game versturen kan niet in toestand '${this.machine.state}'`);
     }
 
-    await this.writeGameFrame('E', Buffer.alloc(0));
-  }
-
-  private async writeGameFrame(type: 'B' | 'D' | 'E', body: Buffer): Promise<void> {
-    if (!this.device) throw new Error('Geen actieve verbinding');
-    const frame = Buffer.concat([Buffer.from(type, 'ascii'), body]);
-    await this.device.writeCharacteristicWithResponseForService(
-      SERVICE_UUID,
-      GAME_CHARACTERISTIC_UUID,
-      frame.toString('base64')
+    const transfer = new GameTransfer((frame) =>
+      connection.write(SERVICE_UUID, GAME_CHARACTERISTIC_UUID, frame)
     );
+
+    try {
+      await transfer.send(game, connection.mtu, onProgress);
+      this.machine.send({ type: 'GAME_SENT' });
+    } catch (err) {
+      this.machine.send({ type: 'FAILURE', error: toError(err) });
+      throw err;
+    }
   }
 
-  getConnectionState(): ConnectionState {
-    return this.currentState;
+  private requireConnection(): BleConnection {
+    const state = this.machine.state;
+    if (!this.connection || (state !== 'connected' && state !== 'sendingGame')) {
+      throw new Error('Geen actieve verbinding');
+    }
+    return this.connection;
   }
 }
 
