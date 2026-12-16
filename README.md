@@ -122,7 +122,7 @@ npm run android
 # Run on iOS
 npm run ios
 
-# Run in browser (BLE features unavailable)
+# Run in browser (Web Bluetooth requires a supported browser and secure context)
 npm run web
 ```
 
@@ -177,22 +177,44 @@ native defaults to localhost. Set
 `EXPO_PUBLIC_GAME_API_URL` before building to provide a different default.
 On a phone, use the PC's LAN/hotspot IP, never localhost.
 
-For a standalone browser build, run from this app directory:
+### Installable offline web app
+
+Build and deploy the entire `dist` directory at the root of
+`https://visioball-demo.rongroenen.com`:
 
 ```bash
-npx expo export --platform web --output-dir dist
-npx --yes serve dist --listen tcp://0.0.0.0:8083 --no-clipboard
+npm run build:web
 ```
 
-Open `http://localhost:8083/play-games`, or replace localhost with the PC's IP
-on your phone. No Expo Go or Expo development server is needed at runtime.
-Safari on iPhone can select/view games but cannot connect to the ball via BLE.
-Specialized iOS Bluetooth browsers are accepted when they expose a callable
-`navigator.bluetooth.requestDevice`; detection checks the API, not the user agent.
-Web Bluetooth requires a supported browser and a secure context such as
-localhost or HTTPS. A specialized browser may expose its own native Bluetooth
-bridge on HTTP; its permissions and connection policies still apply.
-Native Bluetooth requires a development build.
+The build creates the manifest, icons and versioned service worker. The supplied
+design is stored as a 1024×1024 master in `assets/images/pwa-master.png`; it was
+upscaled from the supplied image. Cloudflare and the origin must serve `/sw.js`
+without long-lived caching, and static paths must not be redirected to the games
+API. Serve the exported HTML routes as before. HTTPS is required on phones;
+`localhost` is also a secure context for desktop testing.
+
+- **iPhone/iPad:** open the HTTPS site in Safari, then Share → Add to Home Screen
+  and select Open as Web App if offered. The installed app uses Apple's web
+  runtime and **does not inherit Beac.io's Bluetooth bridge**. Use Beac.io itself
+  (if it exposes `navigator.bluetooth.requestDevice`) or a native iOS build for
+  BLE. Offline support inside Beac.io depends on its service-worker support.
+- **Android:** use a Web Bluetooth-capable browser such as Chrome and install
+  when prompted or through the browser menu. Bluetooth and location permissions
+  may be required. Test BLE on an actual device.
+- **Windows/macOS:** use the browser's install prompt or menu when available.
+  BLE support depends on browser and operating system.
+
+Open the site online first and allow the service worker to finish installing.
+The interface and exported assets are then cached for offline startup. The
+offline indicator reflects the browser's network status, not BLE connectivity:
+direct BLE can work without internet in supported browsers, while server games
+still need the server. No games API responses are cached. Browser storage can be
+evicted, and private browsing or unsupported webviews can prevent offline use.
+
+New builds are cached when the site is visited online; they activate after
+the old app windows are closed. Reload/reopen online to check for updates. Verify
+the installed app on each target device, including a real BLE connection; a
+desktop browser test cannot establish iOS or Android Bluetooth support.
 
 ---
 

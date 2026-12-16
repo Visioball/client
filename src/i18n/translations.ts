@@ -11,6 +11,13 @@ export const LOCALES: { code: Locale; flag: string; label: string }[] = [
 type TranslationMap = Record<string, string>;
 
 const en: TranslationMap = {
+  pwaInstallTitle: 'Install Visioball',
+  pwaInstallDescription: 'Add Visioball to your device for quick access in its own window.',
+  pwaIosInstructions: 'In Safari, tap Share → Add to Home Screen → Open as Web App.',
+  pwaIosBluetooth: 'The Home Screen app does not have Beac.io Bluetooth. Use a compatible Bluetooth browser or the native app to connect.',
+  pwaInstallError: 'Installation could not be started. Use your browser menu to install the app.',
+  pwaLater: 'Not now',
+  pwaOffline: 'Offline · Server features are unavailable',
   // Shared
   loading: 'Loading',
   reconnecting: 'Reconnecting to VisioBall...',
@@ -36,7 +43,7 @@ const en: TranslationMap = {
   skipConnection: 'Skip Connection',
   noDeviceTitle: 'No compatible device found',
   noDeviceMessage: 'Move closer to the ball and try scanning again.',
-  scanAgain: 'Scan Again',
+  scanAgain: 'Scan',
   couldNotConnect: 'Could not connect to the ball.',
   bluetoothFailed: 'Bluetooth scan failed',
   bleNotReady: 'BLE channel not ready.',
@@ -146,6 +153,13 @@ const en: TranslationMap = {
 };
 
 const nl: TranslationMap = {
+  pwaInstallTitle: 'Installeer Visioball',
+  pwaInstallDescription: 'Voeg Visioball toe aan je apparaat voor snelle toegang in een eigen venster.',
+  pwaIosInstructions: 'Tik in Safari op Deel → Zet op beginscherm → Open als webapp.',
+  pwaIosBluetooth: 'De beginscherm-app heeft geen Bluetooth van Beac.io. Gebruik een geschikte Bluetooth-browser of de native app om te verbinden.',
+  pwaInstallError: 'Installatie kon niet worden gestart. Gebruik het menu van je browser om de app te installeren.',
+  pwaLater: 'Niet nu',
+  pwaOffline: 'Offline · Serverfuncties zijn niet beschikbaar',
   loading: 'Laden',
   reconnecting: 'VisioBall opnieuw verbinden...',
   reconnectFailed: 'Bal niet gevonden - scannen...',
@@ -168,7 +182,7 @@ const nl: TranslationMap = {
   skipConnection: 'Verbinding overslaan',
   noDeviceTitle: 'Geen compatibel apparaat gevonden',
   noDeviceMessage: 'Beweeg dichter naar de bal en probeer opnieuw te scannen.',
-  scanAgain: 'Opnieuw scannen',
+  scanAgain: 'Scan',
   couldNotConnect: 'Kon geen verbinding maken met de bal.',
   bluetoothFailed: 'Bluetooth-scan mislukt',
   bleNotReady: 'BLE-kanaal is nog niet gereed.',
@@ -272,6 +286,13 @@ const nl: TranslationMap = {
 };
 
 const fr: TranslationMap = {
+  pwaInstallTitle: 'Installer Visioball',
+  pwaInstallDescription: 'Ajoutez Visioball à votre appareil pour y accéder dans sa propre fenêtre.',
+  pwaIosInstructions: 'Dans Safari, touchez Partager → Sur l’écran d’accueil → Ouvrir comme app web.',
+  pwaIosBluetooth: 'L’app sur l’écran d’accueil ne dispose pas du Bluetooth de Beac.io. Utilisez un navigateur Bluetooth compatible ou l’app native.',
+  pwaInstallError: 'Impossible de lancer l’installation. Utilisez le menu de votre navigateur.',
+  pwaLater: 'Plus tard',
+  pwaOffline: 'Hors ligne · Les fonctions serveur ne sont pas disponibles',
   loading: 'Chargement',
   reconnecting: 'Reconnexion a VisioBall...',
   reconnectFailed: 'Balle introuvable - scan en cours...',
@@ -294,7 +315,7 @@ const fr: TranslationMap = {
   skipConnection: 'Ignorer la connexion',
   noDeviceTitle: 'Aucun appareil compatible trouvé',
   noDeviceMessage: 'Rapprochez-vous du ballon et réessayez.',
-  scanAgain: 'Rescanner',
+  scanAgain: 'Scanner',
   couldNotConnect: 'Impossible de se connecter au ballon.',
   bluetoothFailed: 'Échec du scan Bluetooth',
   bleNotReady: 'Canal BLE non disponible.',
@@ -398,6 +419,13 @@ const fr: TranslationMap = {
 };
 
 const de: TranslationMap = {
+  pwaInstallTitle: 'Visioball installieren',
+  pwaInstallDescription: 'Füge Visioball für schnellen Zugriff in einem eigenen Fenster hinzu.',
+  pwaIosInstructions: 'Tippe in Safari auf Teilen → Zum Home-Bildschirm → Als Web-App öffnen.',
+  pwaIosBluetooth: 'Die Home-Bildschirm-App hat kein Bluetooth von Beac.io. Verwende einen kompatiblen Bluetooth-Browser oder die native App.',
+  pwaInstallError: 'Die Installation konnte nicht gestartet werden. Verwende das Browsermenü.',
+  pwaLater: 'Später',
+  pwaOffline: 'Offline · Serverfunktionen sind nicht verfügbar',
   loading: 'Laden',
   reconnecting: 'VisioBall wird wiederverbunden...',
   reconnectFailed: 'Ball nicht gefunden - Suche...',
@@ -420,7 +448,7 @@ const de: TranslationMap = {
   skipConnection: 'Verbindung überspringen',
   noDeviceTitle: 'Kein kompatibles Gerät gefunden',
   noDeviceMessage: 'Näher an den Ball bewegen und erneut scannen.',
-  scanAgain: 'Erneut scannen',
+  scanAgain: 'Scannen',
   couldNotConnect: 'Verbindung zum Ball nicht möglich.',
   bluetoothFailed: 'Bluetooth-Scan fehlgeschlagen',
   bleNotReady: 'BLE-Kanal ist noch nicht bereit.',
@@ -524,6 +552,13 @@ const de: TranslationMap = {
 };
 
 const bg: TranslationMap = {
+  pwaInstallTitle: 'Инсталирай Visioball',
+  pwaInstallDescription: 'Добавете Visioball към устройството си за достъп в отделен прозорец.',
+  pwaIosInstructions: 'В Safari изберете Споделяне → Добавяне към началния екран → Отваряне като уеб приложение.',
+  pwaIosBluetooth: 'Приложението на началния екран няма Bluetooth на Beac.io. Използвайте съвместим Bluetooth браузър или нативното приложение.',
+  pwaInstallError: 'Инсталирането не може да започне. Използвайте менюто на браузъра.',
+  pwaLater: 'По-късно',
+  pwaOffline: 'Офлайн · Функциите на сървъра не са достъпни',
   loading: 'Зареждане',
   reconnecting: 'Свързване с VisioBall...',
   reconnectFailed: 'Топката не е намерена - търсене...',
@@ -546,7 +581,7 @@ const bg: TranslationMap = {
   skipConnection: 'Пропусни връзката',
   noDeviceTitle: 'Не е намерено съвместимо устройство',
   noDeviceMessage: 'Приближете се до топката и опитайте отново.',
-  scanAgain: 'Сканирай отново',
+  scanAgain: 'Сканирай',
   couldNotConnect: 'Не може да се свърже с топката.',
   bluetoothFailed: 'Bluetooth сканирането е неуспешно',
   bleNotReady: 'BLE каналът не е готов.',

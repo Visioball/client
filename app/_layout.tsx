@@ -3,6 +3,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { ConnectionAlertListener } from '@/src/components/ConnectionAlertListener';
 import { HardwareVolumeListener } from '@/src/components/HardwareVolumeListener';
+import { PwaStatus } from '@/src/components/PwaStatus';
 import { AppSettingsProvider } from '@/src/context/AppSettingsContext';
 import { I18nProvider } from '@/src/context/I18nContext';
 import { PlayerProvider } from '@/src/context/PlayerContext';
@@ -30,6 +31,7 @@ export default function RootLayout() {
                 <Stack.Screen name="terms" options={{ headerShown: false }} />
                 <Stack.Screen name="firmware-history" options={{ headerShown: false }} />
               </Stack>
+              <PwaStatus />
             </SafeAreaProvider>
           </PlayerProvider>
         </AppSettingsProvider>
