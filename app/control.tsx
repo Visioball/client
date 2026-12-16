@@ -638,6 +638,10 @@ export default function ControlScreen() {
           <View style={styles.tilesGrid}>
             <Tile color={theme.accent} icon="musical-notes" sub={t('audioSub')} styles={styles}
               title={t('audio')} onPress={() => { closeSheet(); router.push('/sound' as Href); }} />
+            <Tile color="#F59E0B" icon="bulb" sub={t('lightScreenSub')} styles={styles}
+              title={t('lightScreenTitle')} onPress={() => { closeSheet(); router.push('/light' as Href); }} />
+          </View>
+          <View style={styles.tilesGrid}>
             <Tile color="#60A5FA" icon="locate" sub={t('locateSub')} styles={styles}
               title={t('locate')} onPress={() => { closeSheet(); router.push('/radar' as Href); }} />
             <Tile color={theme.accentAlt} icon="settings-sharp" sub={t('settingsSub')} styles={styles}

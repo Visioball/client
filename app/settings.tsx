@@ -3,7 +3,7 @@ import * as Notifications from 'expo-notifications';
 import type { Href } from 'expo-router';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Alert,
     BackHandler,
@@ -23,7 +23,7 @@ import { useI18n } from '@/src/context/I18nContext';
 import { ThemeColors, useTheme } from '@/src/context/ThemeContext';
 import { useBluetoothSession } from '@/src/hooks/useBluetoothSession';
 import { LOCALES, Locale } from '@/src/i18n/translations';
-import { clearRememberedBallDevice } from '@/src/services/bluetoothService';
+import { clearRememberedBallDevice, readBallOtaStatus, setBallOtaEnabled } from '@/src/services/bluetoothService';
 import { clearDevicePreset } from '@/src/services/devicePresetStorage';
 
 function makeStyles(theme: ThemeColors) {
@@ -71,6 +71,7 @@ function makeStyles(theme: ThemeColors) {
     rowText: { flex: 1, paddingRight: 12 },
     rowLabel: { color: theme.text, fontSize: 15, fontWeight: '600' },
     rowSubtitle: { color: theme.textMuted, fontSize: 12, fontWeight: '500', marginTop: 3 },
+    rowError: { color: theme.danger, fontSize: 12, paddingHorizontal: 16, paddingBottom: 10 },
     separator: { backgroundColor: theme.separator, height: 1, marginLeft: 16 },
     dangerText: { color: theme.danger },
     langRow: {
@@ -116,6 +117,7 @@ function Separator({ styles }: { styles: ReturnType<typeof makeStyles> }) {
 }
 
 type ToggleRowProps = {
+  disabled?: boolean;
   label: string;
   onValueChange: (value: boolean) => void;
   styles: ReturnType<typeof makeStyles>;
@@ -123,7 +125,7 @@ type ToggleRowProps = {
   theme: ThemeColors;
   value: boolean;
 };
-function ToggleRow({ label, onValueChange, styles, subtitle, theme, value }: ToggleRowProps) {
+function ToggleRow({ disabled = false, label, onValueChange, styles, subtitle, theme, value }: ToggleRowProps) {
   return (
     <View style={styles.row}>
       <View style={styles.rowText}>
@@ -131,6 +133,8 @@ function ToggleRow({ label, onValueChange, styles, subtitle, theme, value }: Tog
         <Text style={styles.rowSubtitle}>{subtitle}</Text>
       </View>
       <Switch
+        accessibilityLabel={label}
+        disabled={disabled}
         ios_backgroundColor="rgba(128,128,128,0.2)"
         onValueChange={onValueChange}
         thumbColor="#FFFFFF"
@@ -181,8 +185,15 @@ export default function SettingsScreen() {
   const { from } = useLocalSearchParams<{ from?: string }>();
   const { isDark, resetTheme, theme, toggleTheme } = useTheme();
   const { locale, resetLocale, setLocale, t } = useI18n();
-  const { disconnectFromBall, isConnected } = useBluetoothSession();
+  const { connectedDevice, disconnectFromBall, isConnected } = useBluetoothSession();
   const styles = useMemo(() => makeStyles(theme), [theme]);
+  const [otaActive, setOtaActive] = useState<boolean | null>(null);
+  const [otaError, setOtaError] = useState<string | null>(null);
+  const [otaSending, setOtaSending] = useState(false);
+  const otaSendingRef = useRef(false);
+  const otaSession = useRef(0);
+  const otaRequest = useRef(0);
+  const connectedDeviceId = connectedDevice?.id;
   const appVersion = '1.4.0';
   const {
     batteryWarnings,
@@ -193,6 +204,60 @@ export default function SettingsScreen() {
     setConnectionAlerts,
     setPushNotifications,
   } = useAppSettings();
+
+  useEffect(() => {
+    const session = ++otaSession.current;
+    otaSendingRef.current = false;
+    setOtaSending(false);
+    setOtaActive(null);
+    setOtaError(null);
+    if (!isConnected || !connectedDeviceId) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const request = otaRequest.current;
+      try {
+        const active = await readBallOtaStatus();
+        if (otaSession.current === session && otaRequest.current === request && !otaSendingRef.current) {
+          setOtaActive(active);
+          setOtaError(null);
+        }
+      } catch (reason) {
+        if (otaSession.current === session && otaRequest.current === request && !otaSendingRef.current) {
+          setOtaActive(null);
+          setOtaError(reason instanceof Error ? reason.message : String(reason));
+        }
+      } finally {
+        if (otaSession.current === session) timer = setTimeout(() => void poll(), 3000);
+      }
+    };
+    void poll();
+    return () => {
+      otaSession.current += 1;
+      if (timer) clearTimeout(timer);
+    };
+  }, [isConnected, connectedDeviceId]);
+
+  const changeOta = async (enabled: boolean) => {
+    if (!isConnected || otaActive === null || otaSendingRef.current) return;
+    const session = otaSession.current;
+    otaRequest.current += 1;
+    otaSendingRef.current = true;
+    setOtaSending(true);
+    setOtaError(null);
+    try {
+      await setBallOtaEnabled(enabled);
+      if (otaSession.current === session) setOtaActive(enabled);
+    } catch (reason) {
+      if (otaSession.current === session) {
+        setOtaError(`${t('cmdFailed')}: ${reason instanceof Error ? reason.message : t('bleNotReady')}`);
+      }
+    } finally {
+      if (otaSession.current === session) {
+        otaSendingRef.current = false;
+        setOtaSending(false);
+      }
+    }
+  };
 
   const resetToDefaults = async () => {
     try {
@@ -345,6 +410,17 @@ export default function SettingsScreen() {
             styles={styles}
             subtitle={t('firmwareUpToDate')}
           />
+          <Separator styles={styles} />
+          <ToggleRow
+            disabled={!isConnected || otaActive === null || otaSending}
+            label={t('otaMode')}
+            onValueChange={value => void changeOta(value)}
+            styles={styles}
+            subtitle={`${t('otaModeDesc')}${!isConnected ? ` ${t('connectFirst')}` : ''}`}
+            theme={theme}
+            value={otaActive ?? false}
+          />
+          {otaError ? <Text accessibilityRole="alert" style={styles.rowError}>{otaError}</Text> : null}
           <Separator styles={styles} />
           <MenuRow
             danger

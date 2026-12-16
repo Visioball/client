@@ -3,6 +3,7 @@ export const BLE_COMMAND_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 export const BLE_BATTERY_UUID = 'a1b2c3d4-1111-2222-3333-abcdefabcdef';
 export const BLE_STATUS_UUID = 'a1b2c3d4-1111-2222-3333-abcdefabcdf0';
 export const BLE_AUDIO_CATALOG_UUID = 'a1b2c3d4-1111-2222-3333-abcdefabcdf1';
+export const BLE_OTA_STATUS_UUID = 'a1b2c3d4-1111-2222-3333-abcdefabcdf2';
 
 export type AudioMode = {
   id: string;

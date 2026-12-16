@@ -11,7 +11,7 @@ import type {
 import { BallDevice } from '../types/bluetooth';
 import { STORAGE_KEYS } from '../utils/storage';
 import {
-  BLE_AUDIO_CATALOG_UUID, BLE_BATTERY_UUID, BLE_COMMAND_UUID, BLE_SERVICE_UUID, BLE_STATUS_UUID,
+  BLE_AUDIO_CATALOG_UUID, BLE_BATTERY_UUID, BLE_COMMAND_UUID, BLE_OTA_STATUS_UUID, BLE_SERVICE_UUID, BLE_STATUS_UUID,
   AudioMode, decodeAudioCatalog, decodeDeviceStatus, DeviceStatus,
 } from './communicationProtocol';
 
@@ -93,10 +93,12 @@ let bleRuntime: BleRuntime | null = null;
 let bleManager: BleManagerType | null = null;
 let connectedDevice: Device | null = null;
 let nativeCommandCharacteristic: Characteristic | null = null;
+let nativeOtaCharacteristic: Characteristic | null = null;
 let webDevice: WebBluetoothDevice | null = null;
 let webConnectedDevice: BallDevice | null = null;
 let webCommandCharacteristic: WebBluetoothCharacteristic | null = null;
 let webStatusCharacteristic: WebBluetoothCharacteristic | null = null;
+let webOtaCharacteristic: WebBluetoothCharacteristic | null = null;
 let webStatusListener: ((event: Event) => void) | null = null;
 let webDisconnectListenerDevice: WebBluetoothDevice | null = null;
 let lastKnownDeviceId: string | null = null;
@@ -253,6 +255,7 @@ function setConnectedDevice(nextDevice: Device | null) {
   connectionGeneration += 1;
   connectedDevice = nextDevice;
   nativeCommandCharacteristic = null;
+  nativeOtaCharacteristic = null;
 
   if (nextDevice && hasExactTargetName(nextDevice)) {
     lastKnownDeviceId = nextDevice.id;
@@ -472,6 +475,7 @@ function handleWebDisconnect(): void {
     webStatusCharacteristic.removeEventListener('characteristicvaluechanged', webStatusListener);
   }
   webStatusCharacteristic = null;
+  webOtaCharacteristic = null;
   webStatusListener = null;
   webConnectedDevice = null;
   webCommandCharacteristic = null;
@@ -1293,6 +1297,69 @@ export async function sendLightConfiguration(color: { r: number; g: number; b: n
 
 export async function setBallLightEnabled(enabled: boolean): Promise<void> {
   await writeCommandToBall(JSON.stringify({ configuration: { light: { status: enabled } } }));
+}
+
+export async function readBallOtaStatus(): Promise<boolean> {
+  const generation = connectionGeneration;
+  let bytes: Uint8Array;
+  if (Platform.OS === 'web') {
+    if (!webDevice?.gatt?.connected || !webConnectedDevice) throw new Error('Ball is not connected.');
+    if (!webOtaCharacteristic) {
+      const server = await webDevice.gatt.connect();
+      const service = await server.getPrimaryService(COMMAND_SERVICE_UUID);
+      const characteristic = await service.getCharacteristic(BLE_OTA_STATUS_UUID);
+      if (generation !== connectionGeneration) throw new Error('The ball connection changed.');
+      webOtaCharacteristic = characteristic;
+    }
+    const value = await webOtaCharacteristic.readValue();
+    bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  } else {
+    if (!connectedDevice) throw new Error('Ball is not connected.');
+    if (!nativeOtaCharacteristic) {
+      const target = await resolveCharacteristicByUuid(connectedDevice, BLE_OTA_STATUS_UUID);
+      if (generation !== connectionGeneration) throw new Error('The ball connection changed.');
+      if (!target?.characteristic.isReadable) throw new Error('OTA status unavailable; update the ball firmware.');
+      nativeOtaCharacteristic = target.characteristic;
+    }
+    const value = await nativeOtaCharacteristic.read();
+    if (!value.value) throw new Error('OTA status read returned no data.');
+    bytes = base64ToBytes(value.value);
+  }
+  if (generation !== connectionGeneration) throw new Error('The ball connection changed.');
+  if (bytes.length !== 1 || (bytes[0] !== 0 && bytes[0] !== 1)) {
+    throw new Error('Invalid OTA status.');
+  }
+  return bytes[0] === 1;
+}
+
+export async function setBallOtaEnabled(enabled: boolean): Promise<void> {
+  const generation = connectionGeneration;
+  await readBallOtaStatus();
+  if (generation !== connectionGeneration) throw new Error('The ball connection changed.');
+  await writeCommandToBall(JSON.stringify({ configuration: { ota: { enabled } } }));
+  const deadline = Date.now() + 5000;
+  do {
+    await delay(250);
+    if (generation !== connectionGeneration) throw new Error('The ball connection changed.');
+    if (await readBallOtaStatus() === enabled) return;
+  } while (Date.now() < deadline);
+  throw new Error('OTA status was not confirmed by the ball.');
+}
+
+export type LightEffect = 0 | 1 | 2;
+
+export async function setBallLightEffect(effect: LightEffect): Promise<void> {
+  if (effect !== 0 && effect !== 1 && effect !== 2) {
+    throw new Error('Invalid light effect.');
+  }
+  await writeCommandToBall(JSON.stringify({ configuration: { light: { effect } } }));
+}
+
+export async function setBallLightColor(color: { r: number; g: number; b: number }): Promise<void> {
+  if ([color.r, color.g, color.b].some(value => !Number.isInteger(value) || value < 0 || value > 255)) {
+    throw new Error('RGB values must be integers between 0 and 255.');
+  }
+  await writeCommandToBall(JSON.stringify({ configuration: { light: { color } } }));
 }
 
 export async function setBallLightIntensity(intensity: number): Promise<void> {

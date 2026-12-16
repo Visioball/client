@@ -7,7 +7,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-async function createSession(write, platform = 'web', initialStatus = null, disconnectDuringRead = false, audioModes = null, controlledReconnectTimers = false, reliableWrites = true) {
+async function createSession(write, platform = 'web', initialStatus = null, disconnectDuringRead = false, audioModes = null, controlledReconnectTimers = false, reliableWrites = true, otaInitialStatus = null) {
   const timers = [];
   const pendingTimers = new Map();
   let nextTimer = 1;
@@ -19,6 +19,13 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
   let failCancel = false;
   let discoveryCount = 0;
   const statusValue = initialStatus ? Uint8Array.from(initialStatus) : null;
+  let otaStatusValue = otaInitialStatus === null ? null : Uint8Array.from(otaInitialStatus);
+  const otaStatus = {
+    uuid: 'a1b2c3d4-1111-2222-3333-abcdefabcdf2',
+    isReadable: true,
+    async readValue() { return new DataView(otaStatusValue.buffer); },
+    async read() { return { value: Buffer.from(otaStatusValue).toString('base64') }; },
+  };
   const catalogValue = audioModes ? Buffer.from(JSON.stringify({ version: 1, modes: audioModes })) : null;
   const catalog = {
     uuid: 'a1b2c3d4-1111-2222-3333-abcdefabcdf1',
@@ -57,7 +64,7 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
     async services() {
       return [{
         uuid: '4fafc201-1fb5-459e-8fcc-c5c9c331914b',
-        async characteristics() { return [characteristic, ...(initialStatus ? [status] : []), ...(audioModes ? [catalog] : [])]; },
+        async characteristics() { return [characteristic, ...(initialStatus ? [status] : []), ...(audioModes ? [catalog] : []), ...(otaStatusValue ? [otaStatus] : [])]; },
       }];
     },
     gatt: {
@@ -70,6 +77,7 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
           async getPrimaryService() {
             return {
               async getCharacteristic(uuid) {
+                if (uuid === otaStatus.uuid && otaStatusValue) return otaStatus;
                 if (uuid === catalog.uuid && audioModes) return catalog;
                 if (uuid === status.uuid && initialStatus) return status;
                 if (uuid.startsWith('a1b2c3d4')) throw new Error('Characteristic unavailable');
@@ -172,6 +180,7 @@ async function createSession(write, platform = 'web', initialStatus = null, disc
     service: exports, timers, notify, connected, loseConnection, runReconnectTimer,
     getDiscoveryCount: () => discoveryCount, getConnectAttempts: () => connectAttempts,
     setConnectFailure: value => { failConnect = value; },
+    setOtaStatus: value => { otaStatusValue = Uint8Array.from(value); },
     setCancelFailure: value => { failCancel = value; }, pendingTimerCount: () => pendingTimers.size,
   };
 }
@@ -227,6 +236,53 @@ test('light configurations are chunked and serialized with other commands', asyn
   assert.equal(writes.filter(chunk => chunk === 'PLAY').length, 1);
   await assert.rejects(service.setBallLightIntensity(256), /between 0 and 255/);
 });
+
+for (const platform of ['web', 'ios']) {
+  test(`${platform} confirms OTA changes using the ball status`, async () => {
+    let updateStatus;
+    let command = '';
+    const { service, setOtaStatus } = await createSession(async bytes => {
+      command += Buffer.from(bytes).toString();
+      if (command.endsWith('}}}')) {
+        updateStatus(JSON.parse(command).configuration.ota.enabled);
+        command = '';
+      }
+    }, platform, null, false, null, false, true, [0]);
+    updateStatus = enabled => setOtaStatus([enabled ? 1 : 0]);
+    assert.equal(await service.readBallOtaStatus(), false);
+    await service.setBallOtaEnabled(true);
+    assert.equal(await service.readBallOtaStatus(), true);
+    await service.setBallOtaEnabled(false);
+    assert.equal(await service.readBallOtaStatus(), false);
+    setOtaStatus([2]);
+    await assert.rejects(service.readBallOtaStatus(), /Invalid OTA status/);
+  });
+  test(`${platform} does not send OTA commands without status support`, async () => {
+    const writes = [];
+    const { service } = await createSession(async bytes => writes.push(bytes), platform);
+    await assert.rejects(service.setBallOtaEnabled(true));
+    assert.equal(writes.length, 0);
+  });
+}
+
+for (const platform of ['web', 'ios']) {
+  test(`${platform} sends light effects and colors as light configuration`, async () => {
+    const writes = [];
+    const { service } = await createSession(async bytes => writes.push(Buffer.from(bytes).toString()), platform);
+    await service.setBallLightEffect(0);
+    await service.setBallLightEffect(1);
+    await service.setBallLightEffect(2);
+    await service.setBallLightColor({ r: 255, g: 0, b: 42 });
+    assert.equal(writes.join(''), [
+      '{"configuration":{"light":{"effect":0}}}',
+      '{"configuration":{"light":{"effect":1}}}',
+      '{"configuration":{"light":{"effect":2}}}',
+      '{"configuration":{"light":{"color":{"r":255,"g":0,"b":42}}}}',
+    ].join(''));
+    await assert.rejects(service.setBallLightEffect(3), /Invalid light effect/);
+    await assert.rejects(service.setBallLightColor({ r: 256, g: 0, b: 0 }), /between 0 and 255/);
+  });
+}
 
 for (const platform of ['web', 'ios']) {
   test(`${platform} reads and updates the versioned device status`, async () => {
