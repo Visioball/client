@@ -73,6 +73,7 @@ export class BleServiceClass {
   private readonly data = new Emitter<string>();
   private connection: BleConnection | null = null;
   private attempt: ConnectAttempt | null = null;
+  private discovering = false;
 
   constructor(manager: BleManager = new BleManager(), debug = false) {
     this.manager = manager;
@@ -97,8 +98,28 @@ export class BleServiceClass {
     return this.machine.lastError;
   }
 
+  async discoverDevices(onDevice: (device: Device) => void): Promise<void> {
+    if (this.discovering || this.attempt || this.connection) {
+      throw new Error('Bluetooth is al bezig');
+    }
+    this.discovering = true;
+    try {
+      if (!(await this.permissions.requestBlePermissions())) {
+        throw new Error('Bluetooth-permissies geweigerd');
+      }
+      const attempt = new ConnectAttempt();
+      await this.scan(attempt, (device) => {
+        onDevice(device);
+        return false;
+      });
+    } finally {
+      this.discovering = false;
+    }
+  }
+
   // ---- Verbinden ----
-  async connectToDevice(deviceName: string = ESP32_DEVICE_NAME): Promise<void> {
+  async connectToDevice(target: string | Device = ESP32_DEVICE_NAME): Promise<void> {
+    if (this.discovering) throw new Error('Wacht tot de Bluetooth-scan klaar is');
     if (!this.machine.send({ type: 'CONNECT' })) {
       throw new Error(`Verbinden kan niet in toestand '${this.machine.state}'`);
     }
@@ -114,7 +135,10 @@ export class BleServiceClass {
       this.machine.send({ type: 'PERMISSIONS_GRANTED' });
 
       // 2. Scannen
-      const device = await this.scanFor(deviceName, attempt);
+      const device = typeof target === 'string'
+        ? await this.scan(attempt, (candidate) => candidate.name === target)
+        : target;
+      if (!device) throw new Error(`'${target}' niet gevonden binnen ${SCAN_TIMEOUT_MS / 1000}s`);
       attempt.throwIfCancelled();
       attempt.deviceId = device.id;
       this.machine.send({ type: 'DEVICE_FOUND' });
@@ -147,7 +171,7 @@ export class BleServiceClass {
     }
   }
 
-  private scanFor(deviceName: string, attempt: ConnectAttempt): Promise<Device> {
+  private scan(attempt: ConnectAttempt, matches: (device: Device) => boolean): Promise<Device | null> {
     return new Promise((resolve, reject) => {
       let finished = false;
 
@@ -156,25 +180,25 @@ export class BleServiceClass {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
-        this.manager.stopDeviceScan();
+        void Promise.resolve(this.manager.stopDeviceScan()).catch(() => undefined);
         attempt.cancelScan = null;
         action();
       };
 
-      const timer = setTimeout(
-        () =>
-          finish(() =>
-            reject(new Error(`'${deviceName}' niet gevonden binnen ${SCAN_TIMEOUT_MS / 1000}s`))
-          ),
-        SCAN_TIMEOUT_MS
-      );
+      const timer = setTimeout(() => finish(() => resolve(null)), SCAN_TIMEOUT_MS);
 
       attempt.cancelScan = () => finish(() => reject(new BleAbortError()));
 
-      this.manager.startDeviceScan(null, null, (error, scanned) => {
-        if (error) finish(() => reject(error));
-        else if (scanned?.name === deviceName) finish(() => resolve(scanned));
-      });
+      try {
+        const started = this.manager.startDeviceScan(null, null, (error, scanned) => {
+          if (finished) return;
+          if (error) finish(() => reject(error));
+          else if (scanned && matches(scanned)) finish(() => resolve(scanned));
+        });
+        void Promise.resolve(started).catch((error) => finish(() => reject(error)));
+      } catch (error) {
+        finish(() => reject(error));
+      }
     });
   }
 

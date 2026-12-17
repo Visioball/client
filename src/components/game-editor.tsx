@@ -201,8 +201,8 @@ export function GameEditor({ canSend, sending, onSend }: GameEditorProps) {
 
   return (
     <View>
-      <Text style={styles.sectionTitle}>Game maken</Text>
-      <Field label="Naam van de game" value={name} onChange={setName} />
+      <Text style={styles.sectionTitle}>Geluid en licht</Text>
+      <Field label="Naam van de configuratie" value={name} onChange={setName} />
 
       {steps.map((s, index) => (
         <View key={s.key} style={styles.card}>
@@ -320,7 +320,7 @@ export function GameEditor({ canSend, sending, onSend }: GameEditorProps) {
         disabled={!canSend || sending || !result.game}
         onPress={() => result.game && onSend(result.game)}
       >
-        <Text style={styles.primaryButtonText}>{sending ? 'Versturen...' : 'Stuur game naar bal'}</Text>
+        <Text style={styles.primaryButtonText}>{sending ? 'Versturen...' : 'Stuur configuratie naar bal'}</Text>
       </Pressable>
       {!canSend && <Text style={styles.hint}>Verbind eerst met de bal om te versturen.</Text>}
 
